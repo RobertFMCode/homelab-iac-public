@@ -1,0 +1,73 @@
+<!-- lab-read's audit log (project 11, step 5). lab-read writes one JSON line for
+     every tool call and every refused token to /var/log/lab-read/audit.json on the
+     AI PC, under one "lab_read" key, and the agent there forwards the file
+     (host_vars/ubuntu-server.yml, wazuh_json_logs). Descriptions carry the tool and
+     lab-read's own fixed reasons for a token, never the user, addresses or
+     arguments: those stay in the data fields. -->
+<group name="lab_read,lab,">
+  <rule id="100550" level="0">
+    <decoded_as>json</decoded_as>
+    <field name="lab_read.event">^call$|^token$</field>
+    <description>lab-read: audit line</description>
+  </rule>
+
+  <!-- Every allowed call is kept (level 3), so any call can be looked up later. -->
+  <rule id="100551" level="3">
+    <if_sid>100550</if_sid>
+    <field name="lab_read.decision">^allowed$</field>
+    <description>lab-read: tool call allowed ($(lab_read.tool))</description>
+  </rule>
+
+  <!-- no_user can't happen while auth.py runs first; if it ever does, it is a refusal. -->
+  <rule id="100552" level="8">
+    <if_sid>100550</if_sid>
+    <field name="lab_read.decision">^refused_policy$|^no_user$</field>
+    <description>lab-read: tool call refused by the policy ($(lab_read.tool))</description>
+    <group>access_denied,</group>
+  </rule>
+
+  <rule id="100553" level="6">
+    <if_sid>100550</if_sid>
+    <field name="lab_read.decision">^rate_limited$</field>
+    <description>lab-read: tool call rate-limited ($(lab_read.tool))</description>
+  </rule>
+
+  <rule id="100554" level="10" frequency="5" timeframe="60">
+    <if_matched_sid>100553</if_matched_sid>
+    <same_field>lab_read.sub</same_field>
+    <description>lab-read: burst of rate-limited tool calls from one user</description>
+  </rule>
+
+  <!-- Fails closed: every call is refused until OPA answers again. -->
+  <rule id="100555" level="10">
+    <if_sid>100550</if_sid>
+    <field name="lab_read.decision">^policy_unavailable$</field>
+    <description>lab-read: policy check unavailable, tool calls are being refused</description>
+  </rule>
+
+  <!-- No bearer header at all: Open WebUI's first request in every sign-in. -->
+  <rule id="100556" level="3">
+    <if_sid>100550</if_sid>
+    <field name="lab_read.decision">^token_missing$</field>
+    <description>lab-read: request without an access token</description>
+  </rule>
+
+  <rule id="100557" level="8">
+    <if_sid>100550</if_sid>
+    <field name="lab_read.decision">^token_refused$</field>
+    <description>lab-read: access token refused ($(lab_read.reason))</description>
+    <group>authentication_failed,</group>
+  </rule>
+
+  <rule id="100558" level="10" frequency="5" timeframe="120">
+    <if_matched_sid>100557</if_matched_sid>
+    <description>lab-read: 5 or more access tokens refused in 2 minutes</description>
+    <group>authentication_failures,</group>
+  </rule>
+
+  <rule id="100559" level="5">
+    <if_sid>100550</if_sid>
+    <field name="lab_read.decision">^rejected_input$</field>
+    <description>lab-read: tool call rejected by its input checks ($(lab_read.tool))</description>
+  </rule>
+</group>

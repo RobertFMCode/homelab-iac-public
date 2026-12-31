@@ -1,0 +1,82 @@
+---
+- name: The velociraptor user, which runs the server
+  ansible.builtin.user:
+    name: "{{ velociraptor_user }}"
+    system: true
+    shell: /usr/sbin/nologin
+    home: "{{ velociraptor_data }}"
+    create_home: false
+    password: "!"
+
+- name: Its folders, velociraptor's alone
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: "{{ velociraptor_user }}"
+    group: "{{ velociraptor_user }}"
+    mode: "0700"
+  loop:
+    - "{{ velociraptor_dir }}"
+    - "{{ velociraptor_data }}"
+    - "{{ velociraptor_data }}/logs"
+
+- name: Fail without the sign-in secret or an administrator
+  ansible.builtin.assert:
+    that:
+      - velociraptor_oidc_client_secret | length >= 32
+      - velociraptor_admins | length > 0
+    quiet: true
+
+# Keys are made here once and stay on this VM; a rerun never makes new ones, which
+# would cut every agent off.
+- name: Generate the server's keys once
+  ansible.builtin.shell: |
+    set -euo pipefail
+    umask 077
+    {{ velociraptor_bin }} config generate > {{ velociraptor_dir }}/base.config.yaml.new
+    mv {{ velociraptor_dir }}/base.config.yaml.new {{ velociraptor_dir }}/base.config.yaml
+    chown {{ velociraptor_user }}: {{ velociraptor_dir }}/base.config.yaml
+  args:
+    executable: /bin/bash
+    creates: "{{ velociraptor_dir }}/base.config.yaml"
+
+- name: Read the generated keys
+  ansible.builtin.slurp:
+    src: "{{ velociraptor_dir }}/base.config.yaml"
+  register: velociraptor_base
+  no_log: true
+
+- name: Write the server config, the lab's settings over the generated keys
+  ansible.builtin.copy:
+    content: "{{ (velociraptor_base.content | b64decode | from_yaml) | combine(velociraptor_server_settings, recursive=True) | to_nice_yaml(width=4096) }}"
+    dest: "{{ velociraptor_dir }}/server.config.yaml"
+    owner: "{{ velociraptor_user }}"
+    group: "{{ velociraptor_user }}"
+    mode: "0600"
+  no_log: true
+  notify: Restart velociraptor
+
+- name: The server's service
+  ansible.builtin.template:
+    src: velociraptor-server.service.j2
+    dest: /etc/systemd/system/velociraptor.service
+    mode: "0644"
+  notify: Restart velociraptor
+
+- name: Start it at boot (the VM itself starts only when needed)
+  ansible.builtin.systemd_service:
+    name: velociraptor
+    enabled: true
+    state: started
+    daemon_reload: true
+
+- name: Apply a changed config before adding users
+  ansible.builtin.meta: flush_handlers
+
+# With single sign-on no password is set; the name must be the Authentik username.
+- name: Give the administrators their role
+  ansible.builtin.command:
+    argv: [runuser, -u, "{{ velociraptor_user }}", --, "{{ velociraptor_bin }}", --config,
+           "{{ velociraptor_dir }}/server.config.yaml", user, add, --role, administrator, "{{ item }}"]
+  loop: "{{ velociraptor_admins }}"
+  changed_when: false

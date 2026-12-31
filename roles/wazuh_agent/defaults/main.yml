@@ -1,0 +1,16 @@
+# JSON log files to forward, set in host_vars. Each entry is a path, or
+# { path: ..., ignore: [PCRE2 patterns] } to drop matching lines on the agent.
+# Patterns go into ossec.conf as they are (Wazuh does not decode XML entities),
+# so they must not contain < or &.
+wazuh_json_logs: []
+# Files or folders to watch in real time (FIM), set in host_vars. Each entry is
+# { path: ..., report_changes: true|false }; report_changes keeps a diff, so leave it
+# off for large or binary files.
+wazuh_fim_realtime: []
+# The manager's enrollment password (roles/wazuh_server). It is written only while a
+# host has no agent key and deleted once the agent has enrolled, so enrolled hosts,
+# the attack lab's included, never keep it.
+wazuh_enrollment_password: "{{ vault_wazuh_enrollment_password }}"
+# Hold the agent at one version (apt pin), for hosts that upgrade on their own
+# schedule, such as the admin laptop. Empty: no hold, patch rounds upgrade it.
+wazuh_agent_version: ""

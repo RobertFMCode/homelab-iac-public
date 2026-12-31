@@ -1,0 +1,13 @@
+#!/bin/sh
+# lab-wazuh-alerts-export OUT [DAY]: one tar of a day's Wazuh alert log (the
+# manager's own rotated ossec-alerts-DD.json.gz and its .sum), yesterday by
+# default, as evidence (threat 8). The file names repeat every month, so the
+# archive's name carries the date and the members keep their folder.
+set -eu
+day=${2:-yesterday}
+d=$(LC_ALL=C date -d "$day" +%Y/%b)
+n=$(date -d "$day" +%d)
+cd /var/ossec/logs/alerts
+[ -s "$d/ossec-alerts-$n.json.gz" ]
+gzip -t "$d/ossec-alerts-$n.json.gz"
+tar cf "$1" "$d/ossec-alerts-$n.json.gz" "$d/ossec-alerts-$n.json.sum"

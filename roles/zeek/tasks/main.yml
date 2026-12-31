@@ -1,0 +1,73 @@
+---
+- name: Install what the repository module needs
+  ansible.builtin.apt:
+    name: python3-debian
+    state: present
+
+- name: Add the Zeek project's package repository
+  ansible.builtin.deb822_repository:
+    name: zeek
+    uris: "{{ zeek_repo }}"
+    suites: /
+    signed_by: "{{ zeek_repo }}Release.key"
+
+- name: Install Zeek and zeekctl
+  ansible.builtin.apt:
+    name: "{{ zeek_packages }}"
+    state: present
+    update_cache: true
+    install_recommends: false   # zeekctl recommends a mail server
+
+- name: Run standalone on the sniffing port
+  ansible.builtin.template:
+    src: node.cfg.j2
+    dest: /opt/zeek/etc/node.cfg
+    mode: "0644"
+  notify: Deploy zeek
+
+- name: Tell Zeek which networks are local
+  ansible.builtin.template:
+    src: networks.cfg.j2
+    dest: /opt/zeek/etc/networks.cfg
+    mode: "0644"
+  notify: Deploy zeek
+
+- name: Set zeekctl options
+  ansible.builtin.lineinfile:
+    path: /opt/zeek/etc/zeekctl.cfg
+    regexp: "^{{ item.key }}\\s*="
+    line: "{{ item.key }} = {{ item.value }}"
+  loop:
+    - { key: LogExpireInterval, value: "{{ zeek_log_days }} day" }
+    - { key: SendMail, value: "" }          # no mail server on the Pi
+    - { key: MailConnectionSummary, value: 0 }
+  notify: Deploy zeek
+
+- name: Write JSON logs and accept offloaded checksums
+  ansible.builtin.blockinfile:
+    path: /opt/zeek/share/zeek/site/local.zeek
+    marker: "# {mark} ANSIBLE MANAGED"
+    block: |
+      @load policy/tuning/json-logs.zeek
+      # The NIC offloads checksums on the Pi's own traffic; without this Zeek skips those packets
+      redef ignore_checksums = T;
+  notify: Deploy zeek
+
+- name: Install the systemd unit
+  ansible.builtin.template:
+    src: zeek.service.j2
+    dest: /etc/systemd/system/zeek.service
+    mode: "0644"
+
+- name: Start Zeek now and at boot
+  ansible.builtin.systemd_service:
+    name: zeek
+    enabled: true
+    state: started
+    daemon_reload: true
+
+- name: Restart crashed nodes and expire old logs every 5 minutes
+  ansible.builtin.cron:
+    name: zeekctl cron
+    minute: "*/5"
+    job: /opt/zeek/bin/zeekctl cron

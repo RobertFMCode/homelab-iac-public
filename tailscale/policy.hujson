@@ -1,0 +1,45 @@
+// The tailnet's access policy (fix 4 in the home lab threat model). Applied by
+// playbooks/tailnet.yml; edits made in the admin console are overwritten.
+//
+// pve is the subnet router for 198.18.0.0/16 and rewrites every tailnet source to
+// its own address, so the lab's zone firewall can't tell a tailnet device from
+// the hypervisor. Until Dec 26 the policy was Tailscale's default allow-all: the
+// phone reached every VLAN on every port. Now it reaches the lab's DNS and the
+// front door (Caddy, behind Authentik) and nothing else: ntfy, Vaultwarden, the
+// assistant, Grafana, Kuma and sign-in all go through Caddy. No Proxmox UI, no
+// SIEM dashboard, no SSH over the tailnet.
+//
+// pve and sensor01 get no grants: neither accepts routes or runs Tailscale SSH,
+// and nothing reaches them over the tailnet. A device with no grant reaches
+// nothing; Tailscale SSH rules are gone for the same reason.
+{
+	"hosts": {
+		// The phone's tailnet address. Re-registering the phone changes it.
+		"phone":      "100.64.0.10",
+		"dns":        "198.18.10.11", // Pi-hole on pi3
+		"front-door": "198.18.30.23", // Caddy on services
+	},
+
+	"grants": [
+		{"src": ["phone"], "dst": ["dns"], "ip": ["udp:53", "tcp:53"]},
+		{"src": ["phone"], "dst": ["front-door"], "ip": ["tcp:443"]},
+	],
+
+	// Tailscale refuses to save the policy if any of these fail.
+	"tests": [
+		{
+			"src":    "phone",
+			"accept": ["dns:53", "front-door:443"],
+			"deny": [
+				"198.18.10.12:8006", // Proxmox UI
+				"198.18.10.12:22", // pve SSH
+				"front-door:22", // services SSH
+				"198.18.30.24:443", // Wazuh dashboard
+				"198.18.30.22:3000", // Grafana, around the front door
+				"198.18.30.22:8080", // ntfy, around the front door
+				"198.18.80.2:8080", // Open WebUI, around the front door
+				"198.18.30.21:22", // sensor01
+			],
+		},
+	],
+}

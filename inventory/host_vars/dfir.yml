@@ -1,0 +1,14 @@
+# The Velociraptor server (roadmap project 22), alone on VM 140 and off unless an
+# investigation needs it. Agents (port 8000) arrive only from the lab bridge, as
+# OPNsense's address; the console (8889) only from Caddy on services, which serves
+# it as dfir.lab.example.com behind Authentik.
+base_allowed_tcp_from:
+  - { port: 8000, from: ["{{ addr.opnsense }}"] }
+  - { port: 8889, from: ["{{ addr.services }}"] }
+
+velociraptor_mode: server
+velociraptor_oidc_client_secret: "{{ vault_velociraptor_oidc_client_secret }}"
+velociraptor_admins: [akadmin]
+
+# Proxmox guest, for snapshots before patching (playbooks/patch.yml)
+proxmox_guest: { type: qm, id: 140 }

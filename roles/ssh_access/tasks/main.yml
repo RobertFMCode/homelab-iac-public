@@ -1,0 +1,52 @@
+---
+- name: Skip until the break-glass key is set
+  ansible.builtin.debug:
+    msg: ssh_breakglass_pubkey is empty, so authorized_keys are left as they are.
+  when: ssh_breakglass_pubkey | length == 0
+
+- name: Keys for each login user
+  when: ssh_breakglass_pubkey | length > 0
+  block:
+    - name: The break-glass key is a single ed25519 public key
+      ansible.builtin.assert:
+        that:
+          - ssh_breakglass_pubkey is match('^ssh-ed25519 [A-Za-z0-9+/=]+( [^\n]*)?$')
+          - ssh_breakglass_from | length > 0
+        fail_msg: ssh_breakglass_pubkey must be one "ssh-ed25519 AAAA... comment" line.
+        quiet: true
+
+    - name: Read each user's home folder
+      ansible.builtin.getent:
+        database: passwd
+        key: "{{ item }}"
+      loop: "{{ ssh_access_users }}"
+      register: ssh_access_pw
+
+    - name: Each user's .ssh folder
+      ansible.builtin.file:
+        path: "{{ item.ansible_facts.getent_passwd[item.item][4] }}/.ssh"
+        state: directory
+        owner: "{{ item.item }}"
+        mode: "0700"
+      loop: "{{ ssh_access_pw.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+      when: item.item not in ssh_access_paths
+
+    # Exclusive: whatever else was in the file (the old lab key, pve's root key on
+    # the guests, test keys) is gone after this.
+    - name: Only the break-glass key, plus any the host itself needs
+      ansible.builtin.copy:
+        dest: "{{ ssh_access_paths[item.item] | default(item.ansible_facts.getent_passwd[item.item][4] ~ '/.ssh/authorized_keys') }}"
+        content: |
+          # Managed by Ansible (roles/ssh_access). Sign in with a lab CA certificate
+          # (scripts/lab-ssh-cert.sh); this file holds only the offline break-glass key.
+          from="{{ ssh_breakglass_from | join(',') }}" {{ ssh_breakglass_pubkey }}
+          {% for k in ssh_access_host_keys %}
+          {{ k }}
+          {% endfor %}
+        owner: "{{ omit if item.item in ssh_access_paths else item.item }}"
+        mode: "{{ omit if item.item in ssh_access_paths else '0600' }}"
+      loop: "{{ ssh_access_pw.results }}"
+      loop_control:
+        label: "{{ item.item }}"

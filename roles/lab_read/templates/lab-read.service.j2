@@ -1,0 +1,55 @@
+# {{ ansible_managed }}
+# lab-read MCP server: read-only tools for Open WebUI, on 127.0.0.1:{{ lab_read_port }} only.
+[Unit]
+Description=lab-read MCP tools for the AI assistant
+After=network-online.target lab-read-tunnel.service
+Wants=network-online.target lab-read-tunnel.service
+
+[Service]
+User=labread
+WorkingDirectory={{ lab_read_dir }}
+Environment=LABREAD_PORT={{ lab_read_port }}
+Environment=LABREAD_INDEXER_CA=/etc/lab-read/wazuh-root-ca.pem
+Environment=LABREAD_OAUTH_ISSUER={{ lab_read_oauth_issuer }}
+Environment=LABREAD_OAUTH_AUDIENCE={{ lab_read_oauth_audience }}
+Environment=LABREAD_OAUTH_GROUP={{ lab_read_oauth_group }}
+Environment=LABREAD_RESOURCE=http://127.0.0.1:{{ lab_read_port }}/mcp
+Environment=LABREAD_OPA_SOCKET={{ lab_read_opa_dir }}/opa.sock
+Environment=LABREAD_AUDIT_LOG=/var/log/lab-read/audit.json
+# The audit log (project 11, step 5): systemd makes /var/log/lab-read for labread
+# and keeps it writable under ProtectSystem=strict. The Wazuh agent reads it as root.
+LogsDirectory=lab-read
+LogsDirectoryMode=0750
+{% for name in lab_read_credentials %}
+LoadCredential={{ name }}:/etc/lab-read/credentials/{{ name }}
+{% endfor %}
+ExecStart={{ lab_read_dir }}/venv/bin/python -s -m lab_read.server
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+# Loopback (the tunnel, systemd-resolved) and Caddy on services (Loki) only.
+IPAddressDeny=any
+IPAddressAllow=localhost {{ addr.services }}
+CapabilityBoundingSet=
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

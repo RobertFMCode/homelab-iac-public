@@ -1,0 +1,21 @@
+# Installed from each collection's own GitHub repository at a release tag, not
+# from Ansible Galaxy, so CI and the admin laptop don't depend on Galaxy being up
+# (it returned 503 for over an hour on Dec 26, failing every lint run).
+# community.library_inventory_filtering_v1 is listed because community.general
+# and community.docker depend on it; listing it here keeps the resolver off Galaxy.
+collections:
+  - name: https://github.com/ansible-collections/community.general.git
+    type: git
+    version: 14.1.0
+  - name: https://github.com/ansible-collections/ansible.posix.git
+    type: git
+    version: 2.2.2
+  - name: https://github.com/ansible-collections/community.docker.git
+    type: git
+    version: 5.4.2
+  - name: https://github.com/ansible-collections/community.library_inventory_filtering.git
+    type: git
+    version: 1.1.5
+  - name: https://github.com/lucasheld/ansible-uptime-kuma.git
+    type: git
+    version: 1.2.0

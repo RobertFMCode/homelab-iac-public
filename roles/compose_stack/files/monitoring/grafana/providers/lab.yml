@@ -1,0 +1,15 @@
+# Dashboards provisioned from JSON files in grafana/dashboards (mounted at
+# /etc/grafana/dashboards). Edit the JSON in Git, not in the Grafana UI:
+# allowUiUpdates is off, so a change made in the UI can't be saved over it.
+apiVersion: 1
+providers:
+  - name: Lab
+    folder: Lab
+    type: file
+    allowUiUpdates: false
+    options:
+      path: /etc/grafana/dashboards
+# lab-security-overview.json reads only Loki labels the lab already ships:
+# job="suricata" (Pi 4 eve.json), job="opencanary" (honeypot), unit="ssh.service"
+# (journal on every host) and source_app="falco" (k3d cluster); Hosts up reads
+# Prometheus's node job.

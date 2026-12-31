@@ -1,0 +1,95 @@
+---
+- name: Create the Authentik folder
+  ansible.builtin.file:
+    path: "{{ authentik_dir }}"
+    state: directory
+    mode: "0755"
+
+- name: Copy the compose file
+  ansible.builtin.copy:
+    src: docker-compose.yml
+    dest: "{{ authentik_dir }}/docker-compose.yml"
+    mode: "0644"
+
+# Applied by the worker, which watches /blueprints/custom (project 11: lab-read's
+# OAuth client; the grant types of Open WebUI's and step-ca's clients; header auth
+# off on Uptime Kuma's proxy provider). Removing a file
+# here does not delete what it created or undo what it changed.
+- name: Copy the blueprints
+  ansible.builtin.copy:
+    src: blueprints/
+    dest: "{{ authentik_dir }}/blueprints/"
+    mode: "0644"
+    directory_mode: "0755"
+
+- name: Write the secrets file
+  ansible.builtin.template:
+    src: env.j2
+    dest: "{{ authentik_dir }}/.env"
+    mode: "0600"
+  no_log: true
+  notify: Restart Authentik
+
+# The project is named after its folder (authentik), so the database volume
+# authentik_database is the one the hand install created.
+- name: Start Authentik
+  community.docker.docker_compose_v2:
+    project_src: "{{ authentik_dir }}"
+    state: present
+
+- name: Create the backup folder
+  ansible.builtin.file:
+    path: "{{ authentik_backup_dir }}"
+    state: directory
+    mode: "0700"
+
+- name: Add the backup script
+  ansible.builtin.copy:
+    dest: /usr/local/sbin/authentik-backup
+    mode: "0750"
+    content: |
+      #!/bin/sh
+      # Dump Authentik's database (custom format, compressed) and keep
+      # {{ authentik_backup_keep_days }} days. Restore with pg_restore --clean into a stopped server.
+      set -eu
+      cd {{ authentik_dir }}
+      f={{ authentik_backup_dir }}/authentik-$(date +%Y%m%d-%H%M).dump
+      umask 077
+      docker compose exec -T postgresql pg_dump -U authentik -d authentik -Fc > "$f.tmp"
+      mv "$f.tmp" "$f"
+      find {{ authentik_backup_dir }} -name 'authentik-*.dump' -mtime +{{ authentik_backup_keep_days }} -delete
+
+- name: Add the backup service and timer
+  ansible.builtin.copy:
+    dest: "/etc/systemd/system/{{ item.name }}"
+    mode: "0644"
+    content: "{{ item.content }}"
+  loop:
+    - name: authentik-backup.service
+      content: |
+        [Unit]
+        Description=Dump Authentik's database
+        After=docker.service
+        Requires=docker.service
+        [Service]
+        Type=oneshot
+        ExecStart=/usr/local/sbin/authentik-backup
+    - name: authentik-backup.timer
+      content: |
+        [Unit]
+        Description=Dump Authentik's database every night
+        [Timer]
+        OnCalendar=*-*-* 03:30
+        RandomizedDelaySec=15min
+        Persistent=true
+        [Install]
+        WantedBy=timers.target
+  loop_control:
+    label: "{{ item.name }}"
+
+- name: Start the backup timer
+  ansible.builtin.systemd_service:
+    name: authentik-backup.timer
+    enabled: true
+    state: started
+    daemon_reload: true

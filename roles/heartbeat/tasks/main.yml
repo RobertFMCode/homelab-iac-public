@@ -1,0 +1,100 @@
+---
+- name: Check the heartbeat settings from terraform/stacks/lab are filled in
+  ansible.builtin.assert:
+    that:
+      - heartbeat_profile_arn | length > 0
+      - heartbeat_role_arn | length > 0
+      - heartbeat_trust_anchor_arn | length > 0
+      - heartbeat_checks | length > 0
+    fail_msg: Apply terraform/stacks/lab and set the heartbeat_* values in host_vars (see terraform/README.md).
+
+- name: Look for the AWS CLI and aws_signing_helper (offsite_backup installs them)
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop: [/usr/bin/aws, /usr/local/bin/aws_signing_helper]
+  register: heartbeat_tools
+
+- name: Refuse to go on without them
+  ansible.builtin.assert:
+    that: heartbeat_tools.results | map(attribute='stat.exists') | min
+    fail_msg: Run the offsite_backup role on this host first.
+
+- name: Create the heartbeat folder
+  ansible.builtin.file:
+    path: "{{ heartbeat_dir }}"
+    state: directory
+    mode: "0700"
+
+# Its own config file, so it never touches the backup's /root/.aws/config.
+- name: Give the heartbeat an AWS profile that gets credentials from the certificate
+  ansible.builtin.copy:
+    dest: "{{ heartbeat_dir }}/aws-config"
+    mode: "0600"
+    content: |
+      [profile lab-heartbeat]
+      region = us-east-1
+      credential_process = {{ heartbeat_credential_process | join(' ') }}
+  vars:
+    heartbeat_credential_process:
+      - /usr/local/bin/aws_signing_helper credential-process
+      - --certificate {{ heartbeat_dir }}/leaf.crt
+      - --intermediates {{ heartbeat_dir }}/chain.crt
+      - --private-key {{ heartbeat_key }}
+      - --trust-anchor-arn {{ heartbeat_trust_anchor_arn }}
+      - --profile-arn {{ heartbeat_profile_arn }}
+      - --role-arn {{ heartbeat_role_arn }}
+
+- name: Add the heartbeat script
+  ansible.builtin.copy:
+    dest: /usr/local/sbin/lab-heartbeat
+    mode: "0750"
+    content: |
+      #!/bin/bash
+      # One CloudWatch data point, only while every check answers. No beat = the alarm.
+      set -euo pipefail
+      umask 077
+      d={{ heartbeat_dir }}
+      {% for url in heartbeat_checks %}
+      curl -fsS --max-time 10 -o /dev/null {{ url | quote }} || { echo "check failed: {{ url }}"; exit 1; }
+      {% endfor %}
+      # aws_signing_helper wants the leaf and the intermediate apart; the certificate renews daily.
+      awk '/BEGIN CERTIFICATE/{n++} n==1' {{ heartbeat_cert }} > "$d/leaf.crt"
+      awk '/BEGIN CERTIFICATE/{n++} n>=2' {{ heartbeat_cert }} > "$d/chain.crt"
+      AWS_CONFIG_FILE="$d/aws-config" aws cloudwatch put-metric-data --profile lab-heartbeat \
+        --namespace {{ heartbeat_namespace | quote }} --metric-name Beat \
+        --dimensions Host={{ heartbeat_host }} --value 1
+
+- name: Add the heartbeat service and timer
+  ansible.builtin.copy:
+    dest: "/etc/systemd/system/{{ item.name }}"
+    mode: "0644"
+    content: "{{ item.content }}"
+  loop:
+    - name: lab-heartbeat.service
+      content: |
+        [Unit]
+        Description=Heartbeat to CloudWatch while monitoring answers
+        After=network-online.target docker.service
+        Wants=network-online.target
+        [Service]
+        Type=oneshot
+        ExecStart=/usr/local/sbin/lab-heartbeat
+    - name: lab-heartbeat.timer
+      content: |
+        [Unit]
+        Description=Heartbeat every {{ heartbeat_interval }}
+        [Timer]
+        OnBootSec=2min
+        OnUnitActiveSec={{ heartbeat_interval }}
+        AccuracySec=30s
+        [Install]
+        WantedBy=timers.target
+  loop_control:
+    label: "{{ item.name }}"
+
+- name: Start the heartbeat timer
+  ansible.builtin.systemd_service:
+    name: lab-heartbeat.timer
+    enabled: true
+    state: started
+    daemon_reload: true

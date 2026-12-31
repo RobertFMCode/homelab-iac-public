@@ -1,0 +1,20 @@
+---
+# Fix 6 (home lab threat model): no static key opens a lab host. Sign-in is by
+# certificate from the lab CA (ssh_ca, step_ca_ssh: 16 hours, after Authentik and
+# MFA). Each login user's and root's authorized_keys holds only the break-glass key,
+# managed exclusively, so any other key is removed on the next run.
+#
+# The break-glass key is kept offline by the admin, with a passphrase; only its public
+# half is here (group_vars/all/main.yml). It works only from the admin PCs. Using it
+# raises Wazuh rule 100570. Until it is set, this role changes nothing.
+ssh_breakglass_pubkey: ""
+ssh_breakglass_from: "{{ admin_pcs }}"
+# Login users whose keys this role owns. Service users (wazuh_tunnel_users) are
+# managed by their own roles and left alone.
+ssh_access_users: "{{ ([ansible_user, 'root'] | unique) }}"
+# Keys a host itself needs kept, as full public key lines (pve: its own root key,
+# which Proxmox re-adds at boot).
+ssh_access_host_keys: []
+# Where each user's file lives. pve's root file is a link into Proxmox's cluster
+# filesystem, so the role writes the file itself rather than replace the link.
+ssh_access_paths: {}

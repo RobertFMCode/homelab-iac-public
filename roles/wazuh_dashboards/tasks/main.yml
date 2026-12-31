@@ -1,0 +1,104 @@
+---
+# The dashboard's certificate is Wazuh's self-signed one and the calls go to
+# 127.0.0.1 on the same VM, so the certificate isn't checked.
+
+- name: List the index patterns, to find Wazuh's alerts pattern
+  ansible.builtin.uri:
+    url: "{{ wazuh_dashboard_url }}/api/saved_objects/_find?type=index-pattern&fields=title&fields=fields&per_page=1000"
+    url_username: "{{ wazuh_dashboard_user }}"
+    url_password: "{{ wazuh_dashboard_password }}"
+    force_basic_auth: true
+    ca_path: "{{ wazuh_local_ca }}"
+  register: wazuh_dashboards_patterns
+  check_mode: false   # read-only, and the import below needs it even in a dry run
+  no_log: true
+
+- name: Pick out its id
+  ansible.builtin.set_fact:
+    wazuh_dashboards_pattern_ids: >-
+      {{ wazuh_dashboards_patterns.json.saved_objects
+         | selectattr('attributes.title', 'equalto', wazuh_alerts_pattern)
+         | map(attribute='id') | list }}
+
+- name: Check the index pattern exists
+  ansible.builtin.assert:
+    that: wazuh_dashboards_pattern_ids | length > 0
+    fail_msg: >-
+      No {{ wazuh_alerts_pattern }} index pattern yet. Sign in to the Wazuh
+      dashboard and open the Wazuh app once (it creates the pattern), then re-run.
+    quiet: true
+
+- name: Import the lab dashboards
+  ansible.builtin.uri:
+    url: "{{ wazuh_dashboard_url }}/api/saved_objects/_import?overwrite=true"
+    method: POST
+    url_username: "{{ wazuh_dashboard_user }}"
+    url_password: "{{ wazuh_dashboard_password }}"
+    force_basic_auth: true
+    ca_path: "{{ wazuh_local_ca }}"
+    headers:
+      osd-xsrf: "true"
+    body_format: form-multipart
+    body:
+      file:
+        filename: "{{ item | basename }}"
+        mime_type: application/ndjson
+        content: "{{ lookup('ansible.builtin.file', item) | replace('__WAZUH_ALERTS__', wazuh_dashboards_pattern_ids[0]) }}"
+  loop: "{{ lookup('ansible.builtin.fileglob', role_path ~ '/files/*.ndjson', wantlist=True) | sort }}"
+  loop_control:
+    label: "{{ item | basename }}"
+  register: wazuh_dashboards_import
+  changed_when: true   # the API overwrites without saying whether anything differed
+  failed_when: not (wazuh_dashboards_import.json.success | default(false))
+
+# The index pattern keeps its own list of known fields, and a panel on a field
+# missing from it shows an error. New log sources add fields (Falco's data.rule,
+# data.output_fields.k8s.*), so refresh the list from the indexer, as the
+# pattern's "refresh fields" button does. Usage counts and scripted fields are
+# kept; nothing is written unless the field names changed.
+- name: List the fields the alerts indices have now
+  ansible.builtin.uri:
+    url: "{{ wazuh_dashboard_url }}/api/index_patterns/_fields_for_wildcard?pattern={{ wazuh_alerts_pattern | urlencode }}&{{ meta }}"
+    url_username: "{{ wazuh_dashboard_user }}"
+    url_password: "{{ wazuh_dashboard_password }}"
+    force_basic_auth: true
+    ca_path: "{{ wazuh_local_ca }}"
+  register: wazuh_dashboards_live_fields
+  check_mode: false   # read-only
+  vars:
+    meta: meta_fields=_source&meta_fields=_id&meta_fields=_type&meta_fields=_index&meta_fields=_score
+
+- name: Merge them with the pattern's saved fields
+  ansible.builtin.set_fact:
+    wazuh_dashboards_saved_fields: "{{ wazuh_dashboards_pattern.attributes.fields | default('[]') | from_json }}"
+    wazuh_dashboards_new_fields: >-
+      {%- set saved = wazuh_dashboards_pattern.attributes.fields | default('[]') | from_json -%}
+      {%- set counts = dict(saved | map(attribute='name') | zip(saved | map(attribute='count', default=0))) -%}
+      {%- set out = [] -%}
+      {%- for f in wazuh_dashboards_live_fields.json.fields -%}
+      {%- set _ = out.append(f | combine({'count': counts.get(f.name, 0), 'scripted': false})) -%}
+      {%- endfor -%}
+      {{ out + (saved | selectattr('scripted', 'defined') | selectattr('scripted') | list) }}
+  vars:
+    wazuh_dashboards_pattern: >-
+      {{ wazuh_dashboards_patterns.json.saved_objects
+         | selectattr('id', 'equalto', wazuh_dashboards_pattern_ids[0]) | first }}
+
+- name: Refresh the pattern's fields, saved and live {{ '%d / %d' | format(wazuh_dashboards_saved_fields | length, wazuh_dashboards_new_fields | length) }}
+  ansible.builtin.uri:
+    url: "{{ wazuh_dashboard_url }}/api/saved_objects/index-pattern/{{ wazuh_dashboards_pattern_ids[0] }}"
+    method: PUT
+    url_username: "{{ wazuh_dashboard_user }}"
+    url_password: "{{ wazuh_dashboard_password }}"
+    force_basic_auth: true
+    ca_path: "{{ wazuh_local_ca }}"
+    headers:
+      osd-xsrf: "true"
+    body_format: json
+    body:
+      attributes:
+        fields: "{{ wazuh_dashboards_new_fields | to_json }}"
+  when: >-
+    (wazuh_dashboards_new_fields | map(attribute='name') | sort) !=
+    (wazuh_dashboards_saved_fields | map(attribute='name') | sort)
+  changed_when: true

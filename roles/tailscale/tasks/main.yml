@@ -1,0 +1,56 @@
+---
+- name: Add the Tailscale signing key
+  ansible.builtin.get_url:
+    url: "https://pkgs.tailscale.com/stable/debian/{{ ansible_facts.distribution_release }}.noarmor.gpg"
+    dest: /usr/share/keyrings/tailscale-archive-keyring.gpg
+    mode: "0644"
+
+- name: Add the Tailscale APT repo
+  ansible.builtin.apt_repository:
+    repo: >-
+      deb [signed-by=/usr/share/keyrings/tailscale-archive-keyring.gpg]
+      https://pkgs.tailscale.com/stable/debian {{ ansible_facts.distribution_release }} main
+    filename: tailscale
+
+- name: Install Tailscale
+  ansible.builtin.apt:
+    name: tailscale
+    state: present
+    update_cache: true
+
+- name: Allow forwarding for the subnet route (subnet routers only)
+  ansible.posix.sysctl:
+    name: "{{ item }}"
+    value: "1"
+    sysctl_file: /etc/sysctl.d/99-tailscale.conf
+    reload: true
+  loop:
+    - net.ipv4.ip_forward
+    - net.ipv6.conf.all.forwarding
+  when: tailscale_routes | length > 0
+
+- name: Read Tailscale's state
+  ansible.builtin.command: tailscale status --json
+  register: ts_status
+  changed_when: false
+  failed_when: false
+
+- name: Join the tailnet (and advertise routes where set)
+  ansible.builtin.command: >-
+    tailscale up --authkey={{ vault_tailscale_authkey }}
+    --hostname={{ inventory_hostname }}
+    {{ ('--advertise-routes=' ~ (tailscale_routes | join(','))) if tailscale_routes | length > 0 else '' }}
+  no_log: true
+  when: (ts_status.stdout | default('{}', true) | from_json).BackendState | default('') != 'Running'
+  changed_when: true
+
+- name: Read the routes Tailscale advertises
+  ansible.builtin.command: tailscale debug prefs
+  register: ts_prefs
+  check_mode: false   # read-only; dry runs need the answer
+  changed_when: false
+
+- name: Advertise the current home subnet (after an address change)
+  ansible.builtin.command: tailscale set --advertise-routes={{ tailscale_routes | join(',') }}
+  when: (ts_prefs.stdout | from_json).AdvertiseRoutes | default([], true) | sort != tailscale_routes | sort
+  changed_when: true

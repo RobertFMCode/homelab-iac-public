@@ -1,0 +1,46 @@
+compose_env:
+  # Loki's reader account for the Caddyfile's basic_auth. Single quotes keep the $
+  # in the bcrypt hash literal for compose.
+  LOKI_HASH_READER: "'{{ vault_loki_password_hash_reader }}'"
+  CADDY_IMAGE: "{{ services_caddy_image }}"
+# Caddy's image from .github/workflows/caddy-image.yml, by digest; copy a new one
+# from the workflow run's summary. It runs only with a valid signature from that
+# workflow on main (compose_verify_images).
+services_caddy_image: ghcr.io/robertfmcode/lab-caddy@sha256:ef3c3ea2501497f080eaa3bf5e39a51115e736ab398bc715bbb2a4fe73220c48
+compose_verify_images:
+  - ref: "{{ services_caddy_image }}"
+    identity: https://github.com/RobertFMCode/homelab-iac/.github/workflows/caddy-image.yml@refs/heads/main
+# Caddy reads its Caddyfile (a single-file bind mount) only at start.
+compose_restart_on_change: [caddy, loki-relay]
+# Authentik (installed by hand in /opt/authentik) publishes 9080 (HTTP) and 9443 (HTTPS).
+# Everyone signs in through Caddy at auth.lab.example.com, and Caddy reaches
+# Authentik at 198.18.30.23:9080 from its own Docker network, so only Docker's bridge
+# range may use 9080 and nothing may use 9443 directly.
+compose_port_allowlist:
+  # step-ca moved to the ca VM (fix 8): nothing may use 9000 here, in case the
+  # old container is ever started again.
+  - { port: 9000, allow: [] }
+  - { port: 9080, allow: [172.16.0.0/12] }
+  - { port: 9443, allow: [] }
+
+# Off-host backups (the lab account's backup bucket, terraform/stacks/lab/backups.tf; deployed Dec 21)
+offsite_backup_bucket: lab-backups-333333333333
+offsite_backup_profile_arn: arn:aws:rolesanywhere:us-east-1:333333333333:profile/00000000-0000-4000-8000-000000000001
+offsite_backup_role_arn: arn:aws:iam::333333333333:role/lab-backup-writer-services
+offsite_backup_trust_anchor_arn: arn:aws:rolesanywhere:us-east-1:333333333333:trust-anchor/00000000-0000-4000-8000-000000000002
+# age public key; the private key is kept off the lab (offline)
+offsite_backup_age_recipient: age1examplepublickey
+offsite_backup_dir: /opt/services/backups
+offsite_backup_time: "04:15"   # after Authentik's dump at 03:30
+offsite_backup_sqlite_jobs:
+  - name: vaultwarden      # database, RSA key, attachments and sends
+    volume: services_vw
+    db: db.sqlite3
+    files: [rsa_key.pem, attachments, sends, config.json]
+# Authentik's nightly dump (authentik role), and the archives made here.
+offsite_backup_sources:
+  - /opt/authentik/backups/authentik-*.dump
+  - /opt/services/backups/vaultwarden-20*.tgz
+
+# Proxmox guest, for snapshots before patching (playbooks/patch.yml)
+proxmox_guest: { type: pct, id: 161 }

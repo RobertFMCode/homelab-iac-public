@@ -1,0 +1,15 @@
+# yaml-language-server: $schema=https://goauthentik.io/blueprints/schema.json
+# The worker has no Docker socket (docker-compose.yml), so the "Local Docker
+# connection" Authentik made while it had one points at nothing. Nothing uses it:
+# the only outpost is the embedded one, with no service connection. Authentik
+# re-creates it only if it finds the socket again.
+version: 1
+metadata:
+  name: No Docker service connection
+  labels:
+    blueprints.goauthentik.io/instantiate: "true"
+entries:
+  - model: authentik_outposts.dockerserviceconnection
+    state: absent
+    identifiers:
+      name: Local Docker connection

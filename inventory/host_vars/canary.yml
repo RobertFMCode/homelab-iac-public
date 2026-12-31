@@ -1,0 +1,12 @@
+# Honeypot VM decoy01 behind OPNsense. Real SSH stays on 22 (keys only; Wazuh alerts on
+# failed logins); every other open port is an OpenCanary decoy.
+base_allowed_tcp: [22, 21, 23, 80, 2222, 3306, 3389, 5900, 6379]
+alloy_file_jobs:
+  - { job: opencanary, path: /var/log/opencanary/opencanary.log }
+wazuh_json_logs:
+  - /var/log/opencanary/opencanary.log
+# the honeypot uses OPNsense's DNS, so Alloy finds loki.{{ lab_domain }} through /etc/hosts.
+alloy_loki_hosts_entry: true
+
+# Proxmox guest, for snapshots before patching (playbooks/patch.yml)
+proxmox_guest: { type: qm, id: 120 }

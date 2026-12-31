@@ -1,0 +1,153 @@
+---
+# The Wazuh VM's key never leaves it: step makes it here, the lab CA signs a
+# 24-hour certificate, a timer renews it, and aws_signing_helper trades it for
+# one-hour AWS credentials whenever boto3 asks.
+- name: Download the step CLI, checked against its published checksum, version {{ step_cli_version }}
+  ansible.builtin.get_url:
+    url: "https://github.com/smallstep/cli/releases/download/v{{ step_cli_version }}/step-cli_{{ step_cli_version }}-1_amd64.deb"
+    dest: /var/cache/apt/archives/step-cli_{{ step_cli_version }}-1_amd64.deb
+    checksum: "sha256:{{ step_cli_sha256 }}"
+    mode: "0644"
+
+- name: Install the step CLI
+  ansible.builtin.apt:
+    deb: /var/cache/apt/archives/step-cli_{{ step_cli_version }}-1_amd64.deb
+
+- name: Install aws_signing_helper {{ aws_signing_helper_version }}
+  ansible.builtin.get_url:
+    url: "https://rolesanywhere.amazonaws.com/releases/{{ aws_signing_helper_version }}/X86_64/Linux/Amzn2023/aws_signing_helper"
+    dest: /usr/local/bin/aws_signing_helper
+    checksum: "sha256:{{ aws_signing_helper_sha256 }}"
+    mode: "0755"
+
+- name: Create the certificate folder
+  ansible.builtin.file:
+    path: /etc/lab-ca
+    state: directory
+    mode: "0700"
+
+- name: Read the lab CA's root certificate
+  ansible.builtin.command: "{{ lab_ca_exec }} cat {{ lab_ca_dir }}/certs/root_ca.crt"
+  args:
+    chdir: "{{ lab_ca_workdir }}"
+  delegate_to: "{{ lab_ca_host }}"
+  register: lab_ca_root
+  changed_when: false
+  check_mode: false
+
+- name: Trust the lab CA's root
+  ansible.builtin.copy:
+    dest: /etc/lab-ca/root_ca.crt
+    content: "{{ lab_ca_root.stdout }}\n"
+    mode: "0644"
+
+- name: Check for a valid certificate
+  ansible.builtin.command: >-
+    step certificate verify /etc/lab-ca/wazuh.crt --roots /etc/lab-ca/root_ca.crt
+    --host {{ wazuh_cert_cn }}
+  register: wazuh_cert_check
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Issue a certificate (first run, or after more than 24 hours without renewal)
+  when: wazuh_cert_check.rc != 0
+  block:
+    # Beside the CA (lab_ca_host), at localhost: its public name would loop back
+    # through the allowlist, and --offline can't open the database the running CA holds.
+    - name: Get a five-minute token from the CA
+      ansible.builtin.command: >-
+        {{ lab_ca_exec }} step ca token {{ wazuh_cert_cn }}
+        --provisioner admin --password-file {{ lab_ca_dir }}/secrets/password
+        --ca-url https://localhost:9000 --root {{ lab_ca_dir }}/certs/root_ca.crt --not-after 5m
+      args:
+        chdir: "{{ lab_ca_workdir }}"
+      delegate_to: "{{ lab_ca_host }}"
+      register: wazuh_cert_token
+      changed_when: false
+      no_log: true
+    - name: Get the certificate
+      ansible.builtin.command: >-
+        step ca certificate {{ wazuh_cert_cn }} /etc/lab-ca/wazuh.crt /etc/lab-ca/wazuh.key
+        --token {{ wazuh_cert_token.stdout | trim }} --ca-url {{ step_ca_url }}
+        --root /etc/lab-ca/root_ca.crt --force
+      changed_when: true
+      no_log: true
+
+- name: Add the renewal script
+  ansible.builtin.copy:
+    dest: /usr/local/sbin/lab-ca-renew
+    mode: "0750"
+    content: |
+      #!/bin/sh
+      # Renew the Wazuh VM's lab CA certificate when less than 8 hours are left,
+      # then split it into the leaf and intermediate aws_signing_helper reads.
+      set -eu
+      cd /etc/lab-ca
+      step ca renew --force --expires-in 8h --ca-url {{ step_ca_url }} --root root_ca.crt wazuh.crt wazuh.key
+      awk '/BEGIN CERTIFICATE/{n++} n==1' wazuh.crt > leaf.crt
+      awk '/BEGIN CERTIFICATE/{n++} n>=2' wazuh.crt > chain.crt
+
+- name: Split the certificate now
+  ansible.builtin.command: /usr/local/sbin/lab-ca-renew
+  register: lab_ca_renew
+  changed_when: "'has been saved' in lab_ca_renew.stdout + lab_ca_renew.stderr"
+
+- name: Add the renewal service and timer
+  ansible.builtin.copy:
+    dest: "/etc/systemd/system/{{ item.name }}"
+    mode: "0644"
+    content: "{{ item.content }}"
+  loop:
+    - name: lab-ca-renew.service
+      content: |
+        [Unit]
+        Description=Renew the Wazuh VM's lab CA certificate (IAM Roles Anywhere)
+        After=network-online.target
+        Wants=network-online.target
+        [Service]
+        Type=oneshot
+        ExecStart=/usr/local/sbin/lab-ca-renew
+    - name: lab-ca-renew.timer
+      content: |
+        [Unit]
+        Description=Check the lab CA certificate every two hours
+        [Timer]
+        OnBootSec=2min
+        OnUnitActiveSec=2h
+        RandomizedDelaySec=5min
+        Persistent=true
+        [Install]
+        WantedBy=timers.target
+  loop_control:
+    label: "{{ item.name }}"
+
+- name: Start the renewal timer
+  ansible.builtin.systemd_service:
+    name: lab-ca-renew.timer
+    enabled: true
+    state: started
+    daemon_reload: true
+
+- name: Give boto3 a profile that gets credentials from the certificate
+  ansible.builtin.copy:
+    dest: /root/.aws/config
+    mode: "0600"
+    content: |
+      [profile lab-trail]
+      region = us-east-1
+      credential_process = {{ aws_credential_process | join(' ') }}
+  vars:
+    aws_credential_process:
+      - /usr/local/bin/aws_signing_helper credential-process
+      - --certificate /etc/lab-ca/leaf.crt --intermediates /etc/lab-ca/chain.crt
+      - --private-key /etc/lab-ca/wazuh.key
+      - --trust-anchor-arn {{ wazuh_aws_trust_anchor_arn }}
+      - --profile-arn {{ wazuh_aws_profile_arn }}
+      - --role-arn {{ wazuh_aws_role_arn }}
+  notify: Restart wazuh-manager
+
+- name: Remove the old wazuh-reader access key from disk (retired Dec 18)
+  ansible.builtin.file:
+    path: /root/.aws/credentials
+    state: absent

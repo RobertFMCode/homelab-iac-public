@@ -1,0 +1,36 @@
+# Wazuh manager: agent events (1514), enrollment (1515), dashboard (443), API (55000)
+base_allowed_tcp: [22, 443, 1514, 1515, 55000]
+# The organization trail (terraform/stacks/log-archive): every account's events,
+# in the log-archive account's locked bucket, read through Roles Anywhere with the
+# lab CA certificate there. The old single-account trail was
+# retired on Dec 28, once this one was confirmed in Wazuh.
+wazuh_aws_bucket: lab-org-trail-222222222222
+wazuh_aws_organization_id: o-exampleorg1
+wazuh_aws_trust_anchor_arn: arn:aws:rolesanywhere:us-east-1:222222222222:trust-anchor/00000000-0000-4000-8000-000000000004
+wazuh_aws_profile_arn: arn:aws:rolesanywhere:us-east-1:222222222222:profile/00000000-0000-4000-8000-000000000005
+wazuh_aws_role_arn: arn:aws:iam::222222222222:role/lab-trail-reader
+
+# Proxmox guest, for snapshots before patching (playbooks/patch.yml)
+proxmox_guest: { type: qm, id: 110 }
+
+# Off-host backups (offsite_backup; stack lab-backups, role lab-backup-writer-wazuh):
+# the security plugin's live configuration, with the Authentik sign-on setup, and the
+# dashboard's settings (lab-wazuh-security-export, roles/wazuh_server; threat 13).
+# /root/.aws/config belongs to the CloudTrail reader, so the backup has its own file.
+offsite_backup_bucket: lab-backups-333333333333
+offsite_backup_profile_arn: arn:aws:rolesanywhere:us-east-1:333333333333:profile/00000000-0000-4000-8000-000000000001
+offsite_backup_role_arn: arn:aws:iam::333333333333:role/lab-backup-writer-wazuh
+offsite_backup_trust_anchor_arn: arn:aws:rolesanywhere:us-east-1:333333333333:trust-anchor/00000000-0000-4000-8000-000000000002
+offsite_backup_age_recipient: age1examplepublickey
+offsite_backup_aws_config: /var/lib/offsite-backup/aws-config
+offsite_backup_uploader: boto3
+offsite_backup_dir: /var/backups/lab-wazuh
+offsite_backup_time: "05:00"
+# Evidence (threat 8): each day's alert log, which the indexer is built from.
+offsite_backup_helpers: [lab-wazuh-alerts-export]
+offsite_backup_cmd_jobs:
+  - { name: wazuh-security, ext: tgz, command: '/usr/local/sbin/lab-wazuh-security-export "$1"' }
+  - { name: wazuh-alerts, ext: tar, command: '/usr/local/sbin/lab-wazuh-alerts-export "$1"' }
+offsite_backup_sources:
+  - /var/backups/lab-wazuh/wazuh-security-20*.tgz
+  - /var/backups/lab-wazuh/wazuh-alerts-20*.tar

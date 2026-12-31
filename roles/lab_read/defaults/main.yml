@@ -1,0 +1,26 @@
+# lab-read: read-only Wazuh and Loki tools for the AI assistant, as an MCP server on
+# localhost:8765 that Open WebUI calls (AI SOC assistant build plan, Phase 2).
+# The code is the lab-read repo, checked out beside this one on the admin laptop.
+lab_read_src: "{{ playbook_dir }}/../../lab-read"
+lab_read_dir: /opt/lab-read
+lab_read_port: 8765
+# The Wazuh indexer listens on 127.0.0.1:9200 on wazuh; a tunnel brings it to the same
+# address here. The login (wazuh_server's wazuh_tunnel_users) can forward nothing else.
+lab_read_tunnel_host: "{{ addr.wazuh }}"
+lab_read_tunnel_user: labread
+lab_read_wazuh_host_key: >-
+  ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEXAMPLEEXAMPLEEXAMPLEEXAMPLEEXAMPLEEXAMPLEEXA
+# Credentials, each handed to its service by systemd (LoadCredential=), so the
+# service user can't read them from disk.
+lab_read_credentials:
+  indexer-password: "{{ vault_wazuh_labread_password }}"
+  loki-password: "{{ vault_loki_password_reader }}"
+# Who may call the tools (project 11): OAuth access tokens Authentik signs for
+# lab-read's own client (roles/authentik, blueprints/lab-read.yaml), for users in
+# the group below. The shared bearer token ("token" credential) is gone.
+lab_read_oauth_issuer: https://auth.lab.example.com/application/o/lab-read/
+lab_read_oauth_audience: lab-read
+lab_read_oauth_group: lab-read-users
+# The per-call policy check (project 11, step 4): OPA, in the AI PC's compose stack
+# (roles/compose_stack/files/ubuntu-server), answers on a socket in this folder.
+lab_read_opa_dir: /run/lab-read-opa

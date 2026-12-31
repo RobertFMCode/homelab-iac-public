@@ -1,0 +1,10 @@
+---
+# SSH user certificates from the lab CA (lab_ca_host), issued after an
+# Authentik sign-in with MFA. Only members of the Authentik group lab-ssh get one.
+step_ssh_oidc_name: authentik
+step_ssh_oidc_client_id: example-step-ca-client-id   # not secret; the secret is in the vault
+step_ssh_oidc_client_secret: "{{ vault_step_oidc_client_secret }}"
+step_ssh_oidc_discovery: "https://auth.{{ lab_domain }}/application/o/step-ca/.well-known/openid-configuration"
+step_ssh_group: lab-ssh
+step_ssh_principals: [sysadmin, root, piadmin, aiadmin]   # every login name the lab hosts use
+step_ssh_cert_duration: 16h

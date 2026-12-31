@@ -1,0 +1,129 @@
+---
+- name: Read the network config
+  ansible.builtin.slurp:
+    src: /etc/network/interfaces
+  register: pve_interfaces
+
+- name: Stop if vmbr0 is not VLAN-aware
+  ansible.builtin.fail:
+    msg: >-
+      vmbr0 is not VLAN-aware, so VMs can't be put on the lab VLANs. Fix it from the
+      Proxmox console, not over SSH, because a mistake there cuts off the network:
+      add 'bridge-vlan-aware yes' and 'bridge-vids 2-4094' under 'iface vmbr0' in
+      /etc/network/interfaces, run 'ifreload -a', then re-run this playbook.
+  when: >-
+    (pve_interfaces.content | b64decode
+     | regex_search('(?ms)^iface vmbr0\\b.*?(?=^\\S|\\Z)') | default('', true))
+    is not search('(?m)^\\s+bridge-vlan-aware\\s+yes')
+
+- name: Turn off the enterprise repos (they need a paid subscription)
+  ansible.builtin.lineinfile:
+    path: "/etc/apt/sources.list.d/{{ item }}"
+    regexp: '^Enabled:'
+    line: "Enabled: no"
+  loop: [pve-enterprise.sources, ceph.sources]
+
+- name: Add the free no-subscription repo
+  ansible.builtin.copy:
+    dest: /etc/apt/sources.list.d/proxmox.sources
+    mode: "0644"
+    content: |
+      Types: deb
+      URIs: http://download.proxmox.com/debian/pve
+      Suites: {{ ansible_facts.distribution_release }}
+      Components: pve-no-subscription
+      Signed-By: /usr/share/keyrings/proxmox-archive-keyring.gpg
+
+- name: Upgrade Proxmox the supported way
+  ansible.builtin.apt:
+    update_cache: true
+    upgrade: dist
+
+- name: Refresh the container template list
+  ansible.builtin.command: pveam update
+  changed_when: false
+
+- name: Find the newest Debian container template
+  ansible.builtin.shell: >-
+    set -o pipefail &&
+    pveam available --section system | awk '/debian-[0-9]+-standard_.*_{{ pve_ct_arch }}\./ {print $2}' | sort -V | tail -1
+  args:
+    executable: /bin/bash
+  register: pve_debian
+  check_mode: false   # read-only; dry runs need the answer
+  changed_when: false
+
+- name: Download the Debian container template
+  ansible.builtin.command: pveam download local {{ pve_debian.stdout }}
+  args:
+    creates: "/var/lib/vz/template/cache/{{ pve_debian.stdout }}"
+
+- name: Check whether the Ubuntu VM template exists
+  ansible.builtin.command: qm status {{ pve_template_id }}
+  register: pve_tmpl
+  check_mode: false   # read-only; dry runs need the answer
+  changed_when: false
+  failed_when: false
+
+- name: Read the template VM's config
+  ansible.builtin.command: qm config {{ pve_template_id }}
+  register: pve_tmpl_config
+  check_mode: false   # read-only; dry runs need the answer
+  changed_when: false
+  when: pve_tmpl.rc == 0
+
+- name: Stop if the template VM is only half built
+  ansible.builtin.fail:
+    msg: >-
+      VM {{ pve_template_id }} exists but is not a template, probably from a failed build.
+      Check it, remove it with 'qm destroy {{ pve_template_id }}', and re-run.
+  when:
+    - pve_tmpl.rc == 0
+    - pve_tmpl_config.stdout is not search('(?m)^template:\\s*1')
+
+# A new template starts with root's keys; proxmox_guests then sets its keys to the
+# break-glass key only (roles/ssh_access), and every clone gets them explicitly.
+- name: Build the Ubuntu 24.04 VM template
+  when: pve_tmpl.rc != 0
+  block:
+    - name: Download the Ubuntu cloud image
+      ansible.builtin.get_url:
+        url: "{{ pve_cloud_image }}"
+        dest: /var/lib/vz/template/iso/noble-server-cloudimg-amd64.img
+        mode: "0644"
+
+    - name: Create and convert the template
+      ansible.builtin.command: "{{ item }}"
+      loop:
+        - qm create {{ pve_template_id }} --name ubuntu-2404-tmpl --memory 2048 --cores 2 --cpu host --net0 virtio,bridge=vmbr0
+        - qm importdisk {{ pve_template_id }} /var/lib/vz/template/iso/noble-server-cloudimg-amd64.img {{ pve_storage }}
+        - qm set {{ pve_template_id }} --scsihw virtio-scsi-pci --scsi0 {{ pve_storage }}:vm-{{ pve_template_id }}-disk-0
+        - qm set {{ pve_template_id }} --ide2 {{ pve_storage }}:cloudinit --boot order=scsi0 --serial0 socket --vga serial0
+        - qm set {{ pve_template_id }} --ciuser sysadmin --sshkeys /root/.ssh/authorized_keys
+        - qm template {{ pve_template_id }}
+      changed_when: true
+
+- name: Sign in through Authentik
+  ansible.builtin.include_tasks:
+    file: oidc.yml
+    apply:
+      tags: [pve_oidc]
+  when: pve_oidc_enabled | bool
+  tags: [pve_oidc]               # --tags pve_oidc runs just this, without the package upgrade
+
+# The base play doesn't cover the Proxmox host, so it gets the same SSH settings
+# here. root keeps key sign-in (Ansible and Proxmox's own tools use it); the web
+# interface's root@pam password and its node shell don't go through sshd.
+- name: Allow SSH keys only
+  ansible.builtin.copy:
+    dest: /etc/ssh/sshd_config.d/10-hardening.conf
+    content: |
+      PasswordAuthentication no
+      KbdInteractiveAuthentication no
+      PermitRootLogin prohibit-password
+      MaxAuthTries 3
+      X11Forwarding no
+    mode: "0644"
+    validate: /usr/sbin/sshd -t -f %s
+  notify: Restart ssh
+  tags: [pve_ssh]

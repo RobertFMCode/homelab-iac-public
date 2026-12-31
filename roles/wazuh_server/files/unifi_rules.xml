@@ -1,0 +1,70 @@
+<!-- UniFi Network (UniFi gateway) events, decoded by unifi_decoders.xml. Levels of 12 and
+     above reach the phone through the ntfy integration. -->
+<group name="unifi,">
+
+  <rule id="100400" level="3">
+    <decoded_as>unifi</decoded_as>
+    <description>UniFi: $(unifi.event_name)</description>
+  </rule>
+
+  <!-- 203 "Blocked by Firewall": a zone policy dropped traffic. -->
+  <rule id="100401" level="4">
+    <if_sid>100400</if_sid>
+    <field name="unifi.event_id">^203$</field>
+    <description>UniFi firewall blocked $(srcip) ($(unifi.src_zone)) to $(dstip):$(dstport) ($(unifi.dst_zone)), policy "$(unifi.policy)"</description>
+    <group>firewall_drop,</group>
+  </rule>
+
+  <!-- Many blocks from one address in a short time: a scan or a misbehaving device. -->
+  <rule id="100402" level="10" frequency="20" timeframe="120">
+    <if_matched_sid>100401</if_matched_sid>
+    <same_srcip />
+    <different_dstport />
+    <description>UniFi firewall blocked $(srcip) on 20 different ports in 2 minutes: possible scan</description>
+    <mitre><id>T1046</id></mitre>
+    <group>firewall_drop,attack,</group>
+  </rule>
+
+  <!-- Threat management (IDS/IPS) detections carry a risk rating. -->
+  <rule id="100403" level="8">
+    <if_sid>100400</if_sid>
+    <field name="unifi.category">^Security$</field>
+    <field name="unifi.risk">^medium$</field>
+    <description>UniFi IDS detection (medium risk), $(unifi.policy): $(srcip) to $(dstip):$(dstport)</description>
+    <group>ids,</group>
+  </rule>
+
+  <rule id="100404" level="12">
+    <if_sid>100400</if_sid>
+    <field name="unifi.category">^Security$</field>
+    <field name="unifi.risk">^high$|^critical$</field>
+    <description>UniFi IDS detection (high risk), $(unifi.policy): $(srcip) to $(dstip):$(dstport)</description>
+    <group>ids,</group>
+  </rule>
+
+  <!-- 544 "Network Accessed": an admin opened the UniFi console. -->
+  <rule id="100405" level="5">
+    <if_sid>100400</if_sid>
+    <field name="unifi.event_id">^544$</field>
+    <description>UniFi console opened by $(unifi.admin) from $(srcip)</description>
+    <group>authentication_success,</group>
+  </rule>
+
+  <!-- 546 "Config Modified": any settings change; firewall and security changes rank
+       higher. Section "Security" holds IDS/IPS, DNS over HTTPS and SSL inspection. -->
+  <rule id="100406" level="6">
+    <if_sid>100400</if_sid>
+    <field name="unifi.event_id">^546$</field>
+    <description>UniFi settings changed by $(unifi.admin): $(unifi.settings_section) / $(unifi.settings_entry)</description>
+    <group>config_changed,</group>
+  </rule>
+
+  <rule id="100407" level="10">
+    <if_sid>100406</if_sid>
+    <field name="unifi.settings_section">Firewall|Traffic|Port Forward|VPN|CyberSecure|Logging|^Security$</field>
+    <description>UniFi security settings changed by $(unifi.admin): $(unifi.settings_section) / $(unifi.settings_entry)</description>
+    <mitre><id>T1562.004</id></mitre>
+    <group>config_changed,</group>
+  </rule>
+
+</group>

@@ -1,0 +1,5 @@
+---
+
+- name: Give the VM template the guest keys
+  ansible.builtin.command: qm set {{ pve_template_id }} --sshkeys /root/lab-guest-keys.pub
+  changed_when: true

@@ -1,0 +1,48 @@
+---
+- name: Download the CrowdSec repo setup script
+  ansible.builtin.get_url:
+    url: https://install.crowdsec.net
+    dest: /root/crowdsec-repo.sh
+    mode: "0700"
+
+- name: Add the CrowdSec APT repo
+  ansible.builtin.command: sh /root/crowdsec-repo.sh
+  args:
+    creates: /etc/apt/sources.list.d/crowdsec_crowdsec.list
+
+- name: Install CrowdSec and the nftables bouncer
+  ansible.builtin.apt:
+    name: [crowdsec, crowdsec-firewall-bouncer-nftables]
+    state: present
+    update_cache: true
+
+- name: Check whether the firewall bouncer has a real API key
+  ansible.builtin.command: grep -Eq '^api_key:[[:space:]]*[^[:space:]$]' /etc/crowdsec/bouncers/crowdsec-firewall-bouncer.yaml
+  register: crowdsec_bouncer_key
+  check_mode: false   # read-only; dry runs need the answer
+  changed_when: false
+  failed_when: crowdsec_bouncer_key.rc > 1
+
+- name: Register the firewall bouncer with CrowdSec
+  ansible.builtin.shell: >-
+    cscli bouncers delete firewall-{{ inventory_hostname }} >/dev/null 2>&1;
+    cscli bouncers add firewall-{{ inventory_hostname }} -o raw
+  register: crowdsec_new_key
+  no_log: true
+  changed_when: true
+  when: crowdsec_bouncer_key.rc != 0  # empty or the package's ${API_KEY} placeholder
+
+- name: Give the bouncer its API key
+  ansible.builtin.lineinfile:
+    path: /etc/crowdsec/bouncers/crowdsec-firewall-bouncer.yaml
+    regexp: '^api_key:'
+    line: "api_key: {{ crowdsec_new_key.stdout | trim }}"
+  no_log: true
+  when: crowdsec_bouncer_key.rc != 0  # empty or the package's ${API_KEY} placeholder
+  notify: Restart crowdsec-firewall-bouncer
+
+- name: Start the firewall bouncer
+  ansible.builtin.systemd_service:
+    name: crowdsec-firewall-bouncer
+    enabled: true
+    state: started

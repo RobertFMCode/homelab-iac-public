@@ -1,0 +1,14 @@
+#!/bin/sh
+# Managed by Ansible (compose_stack). Limits who can reach published Docker ports;
+# Docker's own rules bypass UFW, so this works in the DOCKER-USER chain.
+set -e
+iptables -N LAB-ALLOWLIST 2>/dev/null || iptables -F LAB-ALLOWLIST
+iptables -C DOCKER-USER -j LAB-ALLOWLIST 2>/dev/null || iptables -I DOCKER-USER -j LAB-ALLOWLIST
+# Only connections to this host's own address are filtered, so a container's outbound
+# traffic to the same port number somewhere else is left alone.
+{% for rule in compose_port_allowlist %}
+{% for src in rule.allow %}
+iptables -A LAB-ALLOWLIST -p tcp -m conntrack --ctorigdst {{ ansible_host }} --ctorigdstport {{ rule.port }} --ctdir ORIGINAL -s {{ src }} -j RETURN
+{% endfor %}
+iptables -A LAB-ALLOWLIST -p tcp -m conntrack --ctorigdst {{ ansible_host }} --ctorigdstport {{ rule.port }} --ctdir ORIGINAL -j DROP
+{% endfor %}

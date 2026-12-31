@@ -1,0 +1,53 @@
+<!-- Fix 7 of the home lab threat model: the admin laptop (agent admin-laptop).
+     auditd keys from host_vars/admin-laptop.yml (auditd_secret_files) and FIM on
+     ~/.ssh, the vault password and the backup key folder. Ids 100580-100589. -->
+<group name="lab,laptop,">
+
+  <!-- The backup age key is only for restores, so any open is worth the phone. -->
+  <rule id="100580" level="12">
+    <if_sid>80700</if_sid>
+    <field name="audit.type">^SYSCALL$</field>
+    <field name="audit.key">^lab_backup_key_read$</field>
+    <description>The backup private key was opened on the admin laptop by $(audit.exe)</description>
+    <mitre><id>T1552.001</id></mitre>
+  </rule>
+
+  <!-- Ansible reads the vault password on every run: logged, not raised. Python
+       records are claimed first by Wazuh's 92600 (level 0), so it is a parent too. -->
+  <rule id="100581" level="3">
+    <if_sid>80700,92600</if_sid>
+    <field name="audit.type">^SYSCALL$</field>
+    <field name="audit.key">^lab_vault_pass_read$</field>
+    <description>The Ansible Vault password was read by $(audit.exe)</description>
+  </rule>
+
+  <rule id="100582" level="12">
+    <if_sid>100581</if_sid>
+    <field name="audit.exe" negate="yes" type="pcre2">^/usr/bin/python3(\.\d+)?$</field>
+    <description>The Ansible Vault password was read by something other than Ansible: $(audit.exe)</description>
+    <mitre><id>T1552.001</id></mitre>
+  </rule>
+
+  <!-- FIM: the secret files themselves changed or removed. -->
+  <rule id="100583" level="12">
+    <if_sid>550,553,554</if_sid>
+    <field name="file" type="pcre2">^/home/[^/]+/\.ansible/vault_pass\.txt$|^/home/[^/]+/\.config/lab-backup/</field>
+    <description>A lab secret file on the admin laptop changed: $(file)</description>
+    <mitre><id>T1552.001</id></mitre>
+  </rule>
+
+  <!-- ~/.ssh: the certificate is renewed daily and known_hosts grows; those stay quiet. -->
+  <rule id="100584" level="3">
+    <if_sid>550,553,554</if_sid>
+    <field name="file" type="pcre2">^/home/[^/]+/\.ssh/(known_hosts(\.old)?|[^/]+-cert\.pub)$</field>
+    <description>Routine change in ~/.ssh on the admin laptop: $(file)</description>
+  </rule>
+
+  <rule id="100585" level="10">
+    <if_sid>550,553,554</if_sid>
+    <field name="file" type="pcre2">^/home/[^/]+/\.ssh/</field>
+    <field name="file" negate="yes" type="pcre2">^/home/[^/]+/\.ssh/(known_hosts(\.old)?|[^/]+-cert\.pub)$</field>
+    <description>SSH key or config changed on the admin laptop: $(file)</description>
+    <mitre><id>T1098.004</id></mitre>
+  </rule>
+</group>

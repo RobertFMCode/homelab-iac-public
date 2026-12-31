@@ -1,0 +1,7 @@
+---
+- name: Restart step-ca
+  ansible.builtin.systemd_service:
+    name: step-ca
+    daemon_reload: true
+    state: restarted
+  when: step_ca_enabled | bool

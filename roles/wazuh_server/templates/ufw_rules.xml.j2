@@ -1,0 +1,32 @@
+<!-- {{ ansible_managed }} -->
+<!-- Host firewall blocks. One block is routine (broadcasts, stray probes), so the base
+     rule doesn't alert; many ports from one source in a minute is a scan. ufw rate-limits
+     its own logging (a burst of 10 lines, then 3 a minute), so a scan of a thousand ports
+     shows up as about 10 lines: the threshold has to sit under that. -->
+<group name="lab,firewall,ufw,">
+
+  <rule id="100520" level="2">
+    <decoded_as>kernel</decoded_as>
+    <action>BLOCK</action>
+    <description>ufw blocked $(srcip) to $(dstip):$(dstport)</description>
+    <group>firewall_drop,</group>
+  </rule>
+
+  <rule id="100521" level="8" frequency="6" timeframe="60">
+    <if_matched_sid>100520</if_matched_sid>
+    <same_srcip />
+    <different_dstport />
+    <description>Port scan: $(srcip) probed 6 or more ports on $(dstip) in a minute</description>
+    <mitre><id>T1046</id></mitre>
+  </rule>
+
+  <!-- Nothing legitimate talks to the honeypot, so a scan of it goes to the phone. Matched
+       on the destination: for agent events Wazuh's hostname and location options don't see
+       the honeypot's name (location is just "journald"). -->
+  <rule id="100522" level="12">
+    <if_sid>100521</if_sid>
+    <dstip>{{ addr.canary }}</dstip>
+    <description>Port scan of the honeypot from $(srcip)</description>
+    <mitre><id>T1046</id></mitre>
+  </rule>
+</group>

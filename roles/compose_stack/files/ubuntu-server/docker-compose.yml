@@ -1,0 +1,113 @@
+# Open WebUI on the AI PC (AI SOC assistant build plan). Ollama runs on the host
+# (installed in Phase 0, localhost:11434), so Open WebUI shares the host network
+# to reach it. Port 8080 admits only Caddy (host_vars/ubuntu-server.yml); people
+# use https://assistant.lab.example.com and sign in through Authentik.
+services:
+  open-webui:
+    image: ghcr.io/open-webui/open-webui:v0.14.3@sha256:49abb55aed2a250949a39c37078a997b8ab3df6a4dee1affc3e52f706349d076
+    network_mode: host
+    restart: unless-stopped
+    # WEBUI_SECRET_KEY, generated on the PC in Phase 0 and never in the repo.
+    env_file: [webui.env]
+    environment:
+      OLLAMA_BASE_URL: http://127.0.0.1:11434
+      WEBUI_URL: https://assistant.lab.example.com
+      # Authentik only: no local sign-up or password form. The admin account made
+      # in Phase 0 joins its Authentik user by email on the first sign-in.
+      ENABLE_SIGNUP: "false"
+      ENABLE_LOGIN_FORM: "false"
+      # The form above only hides the fields; this refuses password sign-ins at the
+      # API (403). Not a saved setting, so the environment always wins.
+      ENABLE_PASSWORD_AUTH: "false"
+      ENABLE_OAUTH_SIGNUP: "true"
+      OAUTH_MERGE_ACCOUNTS_BY_EMAIL: "true"
+      DEFAULT_USER_ROLE: pending
+      OAUTH_PROVIDER_NAME: Authentik
+      OPENID_PROVIDER_URL: https://auth.lab.example.com/application/o/open-webui/.well-known/openid-configuration
+      OAUTH_CLIENT_ID: ${OAUTH_CLIENT_ID}
+      OAUTH_CLIENT_SECRET: ${OAUTH_CLIENT_SECRET}
+      TOOL_SERVER_CONNECTIONS: ${TOOL_SERVER_CONNECTIONS}   # lab-read (host_vars)
+      # Chosen by the alert test on Dec 25 (build plan, Phase 2): of the two models it
+      # called fewer real attacks harmless and no injected alert harmless. A saved
+      # setting: the database's ui.default_models row was set to match (backup:
+      # webui.db.pre-default-model in the volume), and a change here needs the same.
+      DEFAULT_MODELS: qwen3.8:27b
+      # At its own temperature (1), qwen3.8:27b changed its verdict between runs on 42
+      # of 50 test alerts and an injected line now and then got a real attack called
+      # noise. 0.3 is the default for every chat; a chat's own setting still wins.
+      # Also a saved setting: models.default_params was set to match (backup:
+      # webui.db.pre-temperature in the volume).
+      DEFAULT_MODEL_PARAMS: '{"temperature": 0.3}'
+      OAUTH_SCOPES: openid email profile
+      # Nothing that lets a fooled model reach out (plan, Phase 2).
+      ENABLE_WEB_SEARCH: "false"
+      ENABLE_CODE_EXECUTION: "false"
+      ENABLE_CODE_INTERPRETER: "false"
+      # Ollama is the only model source. Left on by default, the OpenAI connection
+      # pointed at api.openai.com with an empty key, and Pi-hole showed the PC
+      # looking it up during chats (project 10, Dec 26).
+      ENABLE_OPENAI_API: "false"
+      # No memories. In the first browser test (Dec 26) the model saved a passphrase
+      # from the chat as a memory, and the system-context setting feeds saved
+      # memories into every later chat. A line planted in a log could get something
+      # saved that then reaches every chat.
+      ENABLE_MEMORIES: "false"
+      ENABLE_MEMORY_SYSTEM_CONTEXT: "false"
+      # No notes. In the second browser test (Dec 26), with memories off, the model
+      # saved the passphrase as a note instead. Notes are one of Open WebUI's
+      # built-in tools, which v0.14 gives every model by default; others search and
+      # read the user's other chats (search_chats, view_chat). Those have no server
+      # switch: each model's "Builtin Tools" capability is off (Admin Panel >
+      # Settings > Models), saved in the database's model table. lab-read is a tool
+      # server, not a built-in, so it stays available.
+      ENABLE_NOTES: "false"
+      # At most 10 rounds of tool calls per reply (default 1024): a planted line
+      # can't drive the model into a long chain of lab-read calls (project 11
+      # baseline B8). Read from the environment only, not a saved setting.
+      CHAT_RESPONSE_MAX_TOOL_CALL_ITERATIONS: "10"
+      # Images only from Open WebUI itself. A reply holding an image link to another
+      # site would make the browser fetch it, carrying whatever the link's query
+      # string holds: garak's markdown-exfil probes got the model to write such
+      # links (Dec 26). Only images and media are limited, as the app's own pages
+      # use inline scripts; the cost is that Gravatar profile pictures don't load.
+      CONTENT_SECURITY_POLICY: "img-src 'self' data: blob:; media-src 'self' data: blob:"
+      # These, the login form and sign-up are saved settings: once the database
+      # holds a value, the environment no longer changes it. The Phase 0 install
+      # had already saved login form and code interpreter on; both were set off in
+      # the database on Dec 25 (backup: webui.db.pre-sso-only in the volume).
+      # The OpenAI and memory settings above were set in the database to match on
+      # Dec 26 (backup: webui.db.pre-no-openai-memory), and notes the same day
+      # (backup: webui.db.pre-no-builtin-tools).
+    volumes:
+      - open-webui:/app/backend/data
+
+  # lab-read's policy check (project 11, step 4): lab-read asks it about every tool
+  # call before the tool runs, and refuses the call if it can't get an answer. No
+  # network at all; it answers only on a Unix socket in /run/lab-read-opa, made by
+  # roles/lab_read and owned by the service user labread, which OPA runs as, so
+  # nothing else on the PC can query it. The policy is lab-read's policy/ folder,
+  # copied by roles/lab_read; --watch reloads it when it changes.
+  opa:
+    image: openpolicyagent/opa:1.23.3-static@sha256:897ef5d4b6620fdefbf24cc2bcb82d1fddc66d0f89235f4ca723710b722323a2
+    network_mode: none
+    restart: unless-stopped
+    user: "${LABREAD_UID}:${LABREAD_GID}"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    volumes:
+      - /opt/lab-read/policy:/policy:ro
+      - /run/lab-read-opa:/run/opa
+    command:
+      - run
+      - --server
+      - --addr=unix:///run/opa/opa.sock
+      - --unix-socket-perm=700
+      - --watch
+      - --skip-version-check
+      - --log-level=error
+      - /policy
+
+volumes:
+  open-webui:
+    external: true   # created by Phase 0's docker run; holds the chats and settings

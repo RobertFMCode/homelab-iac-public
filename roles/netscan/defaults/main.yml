@@ -1,0 +1,16 @@
+---
+# Subnets the nightly scan covers. The monitoring container sits in the Servers
+# VLAN, so it sees all of 198.18.30.0/24; in Mgmt the UniFi firewall only lets it
+# reach ports 53, 80, 443, 8006 and 9100, so the Mgmt scan shows that slice.
+netscan_targets:
+  - 198.18.30.0/24
+  - 198.18.10.0/24
+  # Not 198.18.80.0/24: the AI PC there isn't always on, so each night it is off
+  # would report it gone.
+netscan_dir: /opt/netscan
+# Every TCP port: the top 1000 miss Proxmox 8006, Wazuh 1514/1515/55000, Loki 3100 and Authentik 9080
+netscan_ports: "1-65535"
+netscan_ntfy_url: "http://127.0.0.1:8080/homelab"   # ntfy runs beside it in the monitoring stack
+netscan_ntfy_token: "{{ vault_ntfy_token_netscan }}"   # written into scan.sh, which only root can read
+netscan_keep_days: 30
+netscan_hour: "3"

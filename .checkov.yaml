@@ -1,0 +1,17 @@
+# Checkov for this repo (.github/workflows/security.yml). Each skipped check is a
+# decision, with its reason; anything new fails CI.
+framework:
+  - dockerfile
+  - github_actions
+  - ansible
+  - terraform   # project 19; its accepted findings are skipped inline, on the resource, with a reason
+skip-check:
+  # Caddy Dockerfile: no HEALTHCHECK; Uptime Kuma watches every site through it.
+  - CKV_DOCKER_2
+  # Caddy Dockerfile: runs as root, as the official image does, to bind 80 and 443.
+  - CKV_DOCKER_3
+  # "HTTPS url with uri": the URLs are variables (https://127.0.0.1...), which
+  # Checkov can't see through.
+  - CKV2_ANSIBLE_1
+  # "block without rescue": a failure should stop the run, not be handled.
+  - CKV2_ANSIBLE_3

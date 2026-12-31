@@ -1,0 +1,35 @@
+# yaml-language-server: $schema=https://goauthentik.io/blueprints/schema.json
+# Two providers made by hand in the admin UI allowed more than they use (checked
+# Dec 26). Each entry names an existing provider and lists only the fields it
+# changes: for an object that already exists, Authentik applies only the attrs
+# listed, so flows, redirect URIs, keys and secrets are left as they are. If a
+# provider were ever missing, the apply fails rather than creating a half-made one.
+# Open WebUI's sign-in client is in open-webui-grants.yaml.
+version: 1
+metadata:
+  name: SSO provider hardening
+  labels:
+    blueprints.goauthentik.io/instantiate: "true"
+entries:
+  # step-ca's OIDC provisioner (roles/step_ca_ssh): `step ssh login` uses the code
+  # flow. Hybrid, which can hand tokens to the browser, is not needed.
+  - model: authentik_providers_oauth2.oauth2provider
+    identifiers:
+      name: step-ca
+    attrs:
+      grant_types: [authorization_code, refresh_token]
+
+  # Uptime Kuma sits behind Caddy's forward auth (proxy provider, forward_single).
+  # Its grant types can't be narrowed: Authentik sets authorization_code,
+  # client_credentials and password on every proxy provider at each start
+  # (providers/proxy/apps.py). Those grants are what let the outpost accept an
+  # Authorization header (Basic with an app password, or a token) in place of a
+  # browser sign-in with MFA. Nothing reaches Kuma that way, so header auth is off.
+  # mode repeats its current value: without it, the proxy serializer assumes full
+  # proxy mode on a partial update and refuses the entry for want of an internal host.
+  - model: authentik_providers_proxy.proxyprovider
+    identifiers:
+      name: Uptime Kuma
+    attrs:
+      mode: forward_single
+      intercept_header_auth: false

@@ -1,0 +1,21 @@
+# {{ ansible_managed }}
+[Unit]
+Description=Velociraptor server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User={{ velociraptor_user }}
+Group={{ velociraptor_user }}
+ExecStart={{ velociraptor_bin }} --config {{ velociraptor_dir }}/server.config.yaml frontend
+Restart=on-failure
+RestartSec=10
+LimitNOFILE=65536
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths={{ velociraptor_data }} {{ velociraptor_dir }}
+
+[Install]
+WantedBy=multi-user.target

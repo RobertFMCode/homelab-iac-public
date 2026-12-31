@@ -1,0 +1,48 @@
+# {{ ansible_managed }}
+[Unit]
+Description=Lab CA (step-ca)
+Documentation=https://smallstep.com/docs/step-ca
+After=network-online.target
+Wants=network-online.target
+ConditionFileNotEmpty={{ step_ca_home }}/config/ca.json
+ConditionFileNotEmpty={{ step_ca_home }}/secrets/password
+
+[Service]
+Type=simple
+User=step
+Group=step
+Environment=STEPPATH={{ step_ca_home }}
+WorkingDirectory={{ step_ca_home }}
+ExecStart=/usr/bin/step-ca {{ step_ca_home }}/config/ca.json --password-file {{ step_ca_home }}/secrets/password
+ExecReload=/bin/kill -USR1 $MAINPID
+Restart=on-failure
+RestartSec=5
+
+# Hardening: the CA writes only its database; nothing else of the system is open to it.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths={{ step_ca_home }}/db
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=
+AmbientCapabilities=
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

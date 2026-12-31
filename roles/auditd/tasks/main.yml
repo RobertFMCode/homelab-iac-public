@@ -1,0 +1,41 @@
+---
+- name: Install auditd
+  ansible.builtin.apt:
+    name: auditd
+    state: present
+
+- name: Find which watched folders exist here
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop: "{{ auditd_ssh_dirs + auditd_watched_dirs }}"
+  register: auditd_dirs
+
+- name: Lab audit rules
+  vars:
+    auditd_present: "{{ auditd_dirs.results | selectattr('stat.exists') | map(attribute='item') | list }}"
+  ansible.builtin.template:
+    src: 50-lab.rules.j2
+    dest: /etc/audit/rules.d/50-lab.rules
+    owner: root
+    group: root
+    mode: "0640"
+  notify: Load audit rules
+
+- name: Start auditd
+  ansible.builtin.systemd_service:
+    name: auditd
+    enabled: true
+    state: started
+
+- name: Send the audit log to Wazuh
+  ansible.builtin.blockinfile:
+    path: /var/ossec/etc/ossec.conf
+    marker: "<!-- {mark} ANSIBLE MANAGED: audit log -->"
+    block: |
+      <ossec_config>
+        <localfile>
+          <log_format>audit</log_format>
+          <location>/var/log/audit/audit.log</location>
+        </localfile>
+      </ossec_config>
+  notify: Restart Wazuh

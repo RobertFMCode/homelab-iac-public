@@ -1,0 +1,4 @@
+base_allowed_tcp: [22, 53, 80, 443]
+base_allowed_udp: [53]
+ansible_become_password: "{{ vault_pi3_become_password }}"
+unbound_forward_tls: false  # the ISP router that intercepted port 53 was removed Dec 15; Unbound resolves from the root servers again

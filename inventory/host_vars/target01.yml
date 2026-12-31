@@ -1,0 +1,9 @@
+# Purple-team target on the lab bridge. Atomic Red Team tests run here on purpose, so
+# it gets the same agents as every other host and is scored the way a real host would be.
+# It uses OPNsense's DNS, so Alloy finds loki.{{ lab_domain }} through /etc/hosts.
+alloy_loki_hosts_entry: true
+# Log every command, so discovery and downloads show up in the purple-team rounds.
+auditd_log_user_commands: true
+
+# Proxmox guest, for snapshots before patching (playbooks/patch.yml)
+proxmox_guest: { type: qm, id: 121 }

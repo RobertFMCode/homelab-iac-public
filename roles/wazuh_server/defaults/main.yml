@@ -1,0 +1,52 @@
+# Additions to the Wazuh server installed by Wazuh's own script
+wazuh_ntfy_url: "https://ntfy.{{ lab_domain }}/homelab"   # through Caddy, so the token is encrypted
+wazuh_ntfy_token: "{{ vault_ntfy_token_wazuh }}"   # sent as the integration's api_key
+wazuh_ntfy_level: 12              # alerts at this level and above go to the phone
+# Agents must give this password to enroll on port 1515 (threat model, 7). Without it,
+# anything that reaches the port could register as an agent, or take over an
+# existing agent's name, and send forged events.
+wazuh_enrollment_password: "{{ vault_wazuh_enrollment_password }}"
+# Hosts allowed to send syslog to the manager on TCP 514 (both Wazuh's allowed-ips
+# and ufw). The admin laptop runs the k3d cluster, whose falcosidekick sends Falco events.
+# Syslog senders: the admin laptop (tests), the UniFi gateway and OPNsense (firewall logs).
+# UniFi's SIEM forwarding sends UDP, so the listener takes both protocols.
+wazuh_syslog_sources: ["{{ admin_pcs[0] }}", "{{ addr.gateway }}", "{{ addr.opnsense }}"]
+# CloudTrail from S3 (the organization trail, terraform/stacks/log-archive).
+# Empty bucket: the module stays off.
+wazuh_aws_bucket: ""
+wazuh_aws_interval: 10m
+# IAM Roles Anywhere (trail_reader in log-archive): the AWS module gets one-hour
+# credentials from a 24-hour certificate issued by the lab CA (step-ca on the ca VM).
+# Required when wazuh_aws_bucket is set.
+# Set for an organization trail, whose logs sit under AWSLogs/<org id>/<account>/.
+wazuh_aws_organization_id: ""
+wazuh_aws_trust_anchor_arn: ""
+wazuh_aws_profile_arn: ""
+wazuh_aws_role_arn: ""
+wazuh_cert_cn: "wazuh.{{ lab_domain }}"
+step_ca_url: "https://ca.{{ lab_domain }}:9000"
+step_cli_version: 0.31.1
+step_cli_sha256: 9b4878dbdc3e12de457c4677d0c81237c475e408cb52acf2ff3067166dd2663e
+aws_signing_helper_version: 1.8.7
+aws_signing_helper_sha256: f11193c03ec71aec6f0f7523b734ba8d439f7c85dc09fa77011ea5e67ae33061   # AWS's published hash
+# Read-only indexer accounts (role purple_reader): they can search wazuh-alerts-* and the
+# current-vulnerability state (wazuh-states-vulnerabilities-*), and nothing else. The
+# indexer listens on localhost only, so they reach it through an SSH tunnel. One account
+# per client, so each can be revoked alone.
+wazuh_readers:
+  - user: purple
+    password: "{{ vault_wazuh_purple_password }}"
+    description: purple-team runner (detection-as-code/purple), read-only
+  - user: labread
+    password: "{{ vault_wazuh_labread_password }}"
+    description: lab-read tools for the AI assistant (ubuntu-server), read-only
+# Login accounts that may only open that tunnel: the key can forward to 127.0.0.1:9200
+# and nothing else (no shell, no command, no other port). The private key is
+# vault_lab_read_tunnel_key, used by the lab_read role on the AI PC.
+wazuh_tunnel_users:
+  - user: labread
+    key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEXAMPLEEXAMPLEEXAMPLEEXAMPLEEXAMPLEEXAMPLEEXA lab-read tunnel (ubuntu-server)"
+# The indexer and dashboard certificates (127.0.0.1) are signed by Wazuh's own root.
+wazuh_local_ca: /etc/wazuh-indexer/certs/root-ca.pem
+# Rule 100570 (roles/ssh_access): on since Dec 26, when every host had only the break-glass key.
+wazuh_ssh_access_rules: true

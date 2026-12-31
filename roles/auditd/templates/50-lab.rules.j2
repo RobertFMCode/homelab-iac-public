@@ -1,0 +1,46 @@
+## {{ ansible_managed }}
+{# 64-bit ARM has only the *at syscalls; x86_64 also has the old ones. #}
+{% set x86 = ansible_architecture == 'x86_64' %}
+{% set opens = 'open,openat,openat2' if x86 else 'openat,openat2' %}
+{% set deletes = 'unlink,unlinkat,rename,renameat' if x86 else 'unlinkat,renameat,renameat2' %}
+-b {{ auditd_backlog }}
+
+## Commands run as root by someone who signed in (sudo, su)
+-a always,exit -F arch=b64 -S execve -F euid=0 -F auid>={{ auditd_min_auid }} -F auid!=unset -k lab_root_cmd
+{% if auditd_log_user_commands %}
+## Every other command a signed-in user runs
+-a always,exit -F arch=b64 -S execve -F euid>=1000 -F auid>={{ auditd_min_auid }} -F auid!=unset -k lab_user_cmd
+## Deletes by signed-in users (history files, evidence)
+-a always,exit -F arch=b64 -S {{ deletes }} -F auid>={{ auditd_min_auid }} -F auid!=unset -F dir=/home -k lab_delete
+-a always,exit -F arch=b64 -S {{ deletes }} -F auid>={{ auditd_min_auid }} -F auid!=unset -F dir=/root -k lab_delete
+{% endif %}
+
+## Credential files read by a signed-in user
+-a always,exit -F arch=b64 -S {{ opens }} -F path=/etc/shadow -F auid>={{ auditd_min_auid }} -F auid!=unset -k lab_shadow_read
+-a always,exit -F arch=b64 -S {{ opens }} -F path=/etc/gshadow -F auid>={{ auditd_min_auid }} -F auid!=unset -k lab_shadow_read
+
+{% for f in auditd_secret_files %}
+-a always,exit -F arch=b64 -S {{ opens }} -F path={{ f.path }} -F auid>={{ auditd_min_auid }} -F auid!=unset -k {{ f.key }}
+{% endfor %}
+
+## Persistence and privilege: changes by a signed-in user
+{% if '/etc/sudoers.d' in auditd_present %}
+-a always,exit -F dir=/etc/sudoers.d -F perm=wa -F auid>={{ auditd_min_auid }} -F auid!=unset -k lab_sudoers
+{% endif %}
+-a always,exit -F path=/etc/sudoers -F perm=wa -F auid>={{ auditd_min_auid }} -F auid!=unset -k lab_sudoers
+{% if '/etc/cron.d' in auditd_present %}
+-a always,exit -F dir=/etc/cron.d -F perm=wa -F auid>={{ auditd_min_auid }} -F auid!=unset -k lab_cron
+{% endif %}
+-a always,exit -F path=/etc/crontab -F perm=wa -F auid>={{ auditd_min_auid }} -F auid!=unset -k lab_cron
+{% if '/var/spool/cron' in auditd_present %}
+-a always,exit -F dir=/var/spool/cron -F perm=wa -F auid>={{ auditd_min_auid }} -F auid!=unset -k lab_cron
+{% endif %}
+{% if '/etc/systemd/system' in auditd_present %}
+-a always,exit -F dir=/etc/systemd/system -F perm=wa -F auid>={{ auditd_min_auid }} -F auid!=unset -k lab_systemd
+{% endif %}
+{% for d in auditd_ssh_dirs if d in auditd_present %}
+-a always,exit -F dir={{ d }} -F perm=wa -F auid>={{ auditd_min_auid }} -F auid!=unset -k lab_ssh_keys
+{% endfor %}
+
+## Log files written by a signed-in user (services that log have no auid)
+-a always,exit -F dir=/var/log -F perm=wa -F auid>={{ auditd_min_auid }} -F auid!=unset -k lab_log_tamper

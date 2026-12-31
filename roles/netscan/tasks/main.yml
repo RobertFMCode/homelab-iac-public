@@ -1,0 +1,32 @@
+---
+- name: Install nmap, ndiff and curl
+  ansible.builtin.apt:
+    name: [nmap, ndiff, curl]
+    state: present
+    update_cache: true
+
+- name: Create the scan folder
+  ansible.builtin.file:
+    path: "{{ netscan_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+
+- name: Install the scan script
+  ansible.builtin.template:
+    src: scan.sh.j2
+    dest: "{{ netscan_dir }}/scan.sh"
+    owner: root
+    group: root
+    mode: "0700"
+  diff: false   # holds the ntfy token
+
+- name: Run it nightly
+  ansible.builtin.cron:
+    name: netscan
+    cron_file: netscan
+    user: root
+    minute: "0"
+    hour: "{{ netscan_hour }}"
+    job: "{{ netscan_dir }}/scan.sh"

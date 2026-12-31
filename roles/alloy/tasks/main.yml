@@ -1,0 +1,82 @@
+---
+- name: Create the keyrings folder
+  ansible.builtin.file:
+    path: /etc/apt/keyrings
+    state: directory
+    mode: "0755"
+
+- name: Add the Grafana signing key
+  ansible.builtin.get_url:
+    url: https://apt.grafana.com/gpg.key
+    dest: /etc/apt/keyrings/grafana.asc
+    mode: "0644"
+
+- name: Add the Grafana APT repo
+  ansible.builtin.apt_repository:
+    repo: "deb [signed-by=/etc/apt/keyrings/grafana.asc] https://apt.grafana.com stable main"
+    filename: grafana
+
+- name: Install Alloy
+  ansible.builtin.apt:
+    name: alloy
+    state: present
+    update_cache: true
+
+- name: Let Alloy read the journal and log files
+  ansible.builtin.user:
+    name: alloy
+    groups: "{{ alloy_groups }}"
+    append: true
+  notify: Restart alloy
+
+- name: Point the Loki name at Caddy where lab DNS isn't used
+  ansible.builtin.lineinfile:
+    path: /etc/hosts
+    regexp: '\sloki\.{{ lab_domain | regex_escape }}$'
+    line: "{{ addr.services }} loki.{{ lab_domain }}"
+  when: alloy_loki_hosts_entry
+
+# On cloud-init VMs, Proxmox's user-data sets manage_etc_hosts, so every boot
+# rebuilds /etc/hosts from this template and drops the lines above. Put them
+# in the template too (apt keeps the edit when cloud-init is upgraded).
+- name: Look for cloud-init's hosts template
+  ansible.builtin.stat:
+    path: /etc/cloud/templates/hosts.debian.tmpl
+  register: alloy_hosts_tmpl
+  when: alloy_loki_hosts_entry
+
+- name: Keep the lab names when cloud-init rebuilds /etc/hosts
+  ansible.builtin.lineinfile:
+    path: /etc/cloud/templates/hosts.debian.tmpl
+    regexp: '\s{{ item | regex_escape }}$'
+    line: "{{ addr.services }} {{ item }}"
+  loop: "{{ ['loki.' ~ lab_domain] + (['ca.' ~ lab_domain] if alloy_client_cert else []) }}"
+  when: alloy_loki_hosts_entry and alloy_hosts_tmpl.stat.exists
+
+- name: Get a client certificate for Loki
+  ansible.builtin.include_tasks: client_cert.yml
+  when: alloy_client_cert
+
+- name: Write the Alloy config
+  ansible.builtin.template:
+    src: config.alloy.j2
+    dest: /etc/alloy/config.alloy
+    mode: "0644"
+  notify: Restart alloy
+
+- name: Start Alloy
+  ansible.builtin.systemd_service:
+    name: alloy
+    enabled: true
+    state: started
+
+# Hosts pushed with a password as well until Dec 22; the certificate alone is enough
+# now. Removed only after Alloy has restarted on a config that doesn't read it: on
+# Dec 22 the file went first, and the old process dropped its batches while stopping.
+- name: Restart Alloy on the new config before removing what the old one reads
+  ansible.builtin.meta: flush_handlers
+
+- name: Remove the old Loki push password
+  ansible.builtin.file:
+    path: /etc/alloy/loki-password
+    state: absent

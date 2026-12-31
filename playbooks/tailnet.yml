@@ -1,0 +1,77 @@
+---
+# The tailnet policy (tailscale/policy.hujson) to Tailscale, from this machine.
+#   ansible-playbook playbooks/tailnet.yml --check   # validate: runs the policy's tests, changes nothing
+#   ansible-playbook playbooks/tailnet.yml           # validate, then replace the policy
+# Credential: a Tailscale OAuth client in the vault (vault_tailscale_oauth_client_id
+# and _secret). Its tokens last an hour and are never written anywhere. A client made
+# with only the Policy File scope still gets device read and posture scopes from
+# Tailscale, so each token asks for policy_file alone and the play stops if it gets more.
+- name: Tailnet policy
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    tailnet_api: https://api.tailscale.com/api/v2
+    tailnet_policy: "{{ lookup('ansible.builtin.file', playbook_dir ~ '/../tailscale/policy.hujson') }}"
+  tasks:
+    - name: Get an API token
+      ansible.builtin.uri:
+        url: "{{ tailnet_api }}/oauth/token"
+        method: POST
+        body_format: form-urlencoded
+        body:
+          client_id: "{{ vault_tailscale_oauth_client_id }}"
+          client_secret: "{{ vault_tailscale_oauth_client_secret }}"
+          scope: policy_file
+      register: tailnet_token
+      no_log: true
+      check_mode: false
+
+    - name: The token can touch only the policy file
+      ansible.builtin.assert:
+        that: tailnet_token.json.scope | default('') == 'policy_file'
+        fail_msg: "The token's scopes are {{ tailnet_token.json.scope | default('unknown') }}, not policy_file alone"
+        quiet: true
+
+    - name: Validate the policy and run its tests
+      ansible.builtin.uri:
+        url: "{{ tailnet_api }}/tailnet/-/acl/validate"
+        method: POST
+        headers:
+          Authorization: "Bearer {{ tailnet_token.json.access_token }}"
+          Content-Type: application/hujson
+        body: "{{ tailnet_policy }}"
+        return_content: true
+      register: tailnet_validate
+      check_mode: false
+      no_log: true
+
+    - name: The policy is valid and its tests pass
+      ansible.builtin.assert:
+        that: (tailnet_validate.json | default({})).message is not defined
+        fail_msg: "Tailscale refused the policy: {{ tailnet_validate.json }}"
+        success_msg: "Valid; every test passes"
+
+    - name: Read the live policy
+      ansible.builtin.uri:
+        url: "{{ tailnet_api }}/tailnet/-/acl"
+        headers:
+          Authorization: "Bearer {{ tailnet_token.json.access_token }}"
+          Accept: application/hujson
+        return_content: true
+      register: tailnet_live
+      check_mode: false
+      no_log: true
+
+    - name: Replace the policy
+      ansible.builtin.uri:
+        url: "{{ tailnet_api }}/tailnet/-/acl"
+        method: POST
+        headers:
+          Authorization: "Bearer {{ tailnet_token.json.access_token }}"
+          Content-Type: application/hujson
+          If-Match: "{{ tailnet_live.etag }}"
+        body: "{{ tailnet_policy }}"
+      when: tailnet_live.content | trim != tailnet_policy | trim
+      changed_when: true
+      no_log: true

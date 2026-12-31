@@ -1,0 +1,17 @@
+---
+# Fix 7 of the home lab threat model: the admin laptop is watched like a server
+# (Wazuh agent with FIM, auditd, the usual log collection). Run by the admin in their
+# own terminal, since sudo here needs a password:
+#
+#   ansible-playbook playbooks/laptop.yml -K
+#
+# Away from home the agent can't reach the manager and keeps its events in its buffer
+# until it can. Not part of site.yml.
+- name: Admin laptop, watched by the SIEM
+  hosts: workstations
+  become: true
+  roles:
+    - role: wazuh_agent
+      tags: [wazuh_agent]
+    - role: auditd
+      tags: [auditd]

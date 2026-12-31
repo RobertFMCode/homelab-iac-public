@@ -1,0 +1,41 @@
+---
+- name: Read the lab CA's SSH user key from step-ca
+  ansible.builtin.command:
+    chdir: "{{ lab_ca_workdir }}"
+    cmd: "{{ lab_ca_exec }} step crypto key format --ssh certs/ssh_user_ca_key.pub"
+  delegate_to: "{{ lab_ca_host }}"
+  run_once: true
+  register: ssh_ca_user_key
+  changed_when: false
+  check_mode: false   # read-only; dry runs need the answer
+
+- name: Trust the lab CA for user certificates
+  ansible.builtin.copy:
+    dest: /etc/ssh/lab_user_ca.pub
+    content: "{{ ssh_ca_user_key.stdout | trim }} lab-ca-ssh-users\n"
+    mode: "0644"
+  notify: Restart ssh
+
+- name: Create the principals folder
+  ansible.builtin.file:
+    path: /etc/ssh/auth_principals
+    state: directory
+    mode: "0755"
+
+- name: Allow each login name only its own principal
+  ansible.builtin.copy:
+    dest: "/etc/ssh/auth_principals/{{ item }}"
+    content: "{{ item }}\n"
+    mode: "0644"
+  loop: "{{ ssh_ca_login_users }}"
+
+- name: Point sshd at the CA and the principals files
+  ansible.builtin.copy:
+    dest: /etc/ssh/sshd_config.d/20-lab-ca.conf
+    content: |
+      # Certificates from the lab CA (step-ca), issued after an Authentik sign-in.
+      TrustedUserCAKeys /etc/ssh/lab_user_ca.pub
+      AuthorizedPrincipalsFile /etc/ssh/auth_principals/%u
+    mode: "0644"
+    validate: /usr/sbin/sshd -t -f %s
+  notify: Restart ssh

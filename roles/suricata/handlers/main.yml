@@ -1,0 +1,4 @@
+---
+- name: Restart suricata
+  ansible.builtin.shell: suricata -T -c /etc/suricata/suricata.yaml && systemctl restart suricata
+  changed_when: true

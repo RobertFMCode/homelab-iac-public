@@ -1,0 +1,176 @@
+- name: Python venv support
+  ansible.builtin.apt:
+    name: [python3-venv, openssh-client]
+    state: present
+
+- name: Service user
+  ansible.builtin.user:
+    name: labread
+    system: true
+    shell: /usr/sbin/nologin
+    home: /var/lib/lab-read
+    create_home: false
+    password: "!"
+
+- name: Config and credential folders
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "{{ item.mode }}"
+  loop:
+    - { path: /etc/lab-read, mode: "0755" }
+    - { path: /etc/lab-read/credentials, mode: "0700" }
+    - { path: "{{ lab_read_dir }}", mode: "0755" }
+    - { path: "{{ lab_read_dir }}/lab_read", mode: "0755" }
+
+- name: Credentials (read by systemd, not by the service user)
+  ansible.builtin.copy:
+    content: "{{ item.value }}\n"
+    dest: "/etc/lab-read/credentials/{{ item.key }}"
+    owner: root
+    group: root
+    mode: "0600"
+  loop: "{{ lab_read_credentials | dict2items + [{'key': 'tunnel-key', 'value': vault_lab_read_tunnel_key | trim}] }}"
+  loop_control: { label: "{{ item.key }}" }
+  no_log: true
+  notify: [Restart lab-read, Restart lab-read-tunnel]
+
+- name: Remove the old shared bearer token (replaced by OAuth, project 11)
+  ansible.builtin.file:
+    path: /etc/lab-read/credentials/token
+    state: absent
+
+- name: Wazuh's root certificate and SSH host key
+  ansible.builtin.copy:
+    content: "{{ item.content }}"
+    dest: "/etc/lab-read/{{ item.dest }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - { dest: wazuh-root-ca.pem, content: "{{ lookup('file', 'wazuh-root-ca.pem') }}\n" }
+    - { dest: known_hosts, content: "{{ lab_read_tunnel_host }} {{ lab_read_wazuh_host_key }}\n" }
+  loop_control: { label: "{{ item.dest }}" }
+  notify: [Restart lab-read, Restart lab-read-tunnel]
+
+- name: Code from the lab-read repo
+  ansible.builtin.copy:
+    src: "{{ lab_read_src }}/{{ item }}"
+    dest: "{{ lab_read_dir }}/{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  # Every module in the package, so a new one can't be left behind (auth.py was,
+  # on Dec 26, and the service failed to start). Tests and redteam/ stay out.
+  loop: "{{ ['requirements.txt'] + query('ansible.builtin.fileglob', lab_read_src ~ '/lab_read/*.py')
+           | map('ansible.builtin.relpath', lab_read_src) | sort }}"
+  notify: Restart lab-read
+
+# The per-call policy (project 11, step 4). OPA in the compose stack reads this
+# folder read-only and reloads it when it changes (--watch), so no restart.
+- name: Policy folder
+  ansible.builtin.file:
+    path: "{{ lab_read_dir }}/policy"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Policy and its data (not its tests)
+  ansible.builtin.copy:
+    src: "{{ item }}"
+    dest: "{{ lab_read_dir }}/policy/{{ item | basename }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop: "{{ query('ansible.builtin.fileglob', lab_read_src ~ '/policy/*.rego')
+           | reject('search', '_test\\.rego$') | list
+           + [lab_read_src ~ '/policy/data.json'] }}"
+  loop_control: { label: "{{ item | basename }}" }
+
+# OPA runs as labread and makes its socket here; only labread can reach it. /run is
+# emptied at boot, so systemd-tmpfiles makes the folder again before Docker starts;
+# the handler makes it now, before the docker play starts OPA.
+- name: Socket folder for OPA
+  ansible.builtin.copy:
+    dest: /etc/tmpfiles.d/lab-read-opa.conf
+    content: "d {{ lab_read_opa_dir }} 0700 labread labread -\n"
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Make the OPA socket folder
+
+# The Wazuh agent opens the files it forwards when it starts, and does not retry a
+# missing one (seen on Dec 26: no lab-read alerts until the agent was restarted).
+# So the file exists before the agent's play, even before lab-read's first call.
+- name: Audit log folder and file, before the Wazuh agent looks for them
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: "{{ item.state }}"
+    owner: labread
+    group: labread
+    mode: "{{ item.mode }}"
+    modification_time: preserve
+    access_time: preserve
+  loop:
+    - { path: /var/log/lab-read, state: directory, mode: "0750" }
+    - { path: /var/log/lab-read/audit.json, state: touch, mode: "0600" }
+  loop_control: { label: "{{ item.path }}" }
+
+# The audit log: lab-read opens it for each line, so a rotated file is simply
+# started again; Wazuh follows the rotation.
+- name: Rotate the audit log
+  ansible.builtin.copy:
+    dest: /etc/logrotate.d/lab-read
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      /var/log/lab-read/audit.json {
+          daily
+          rotate 14
+          maxsize 20M
+          missingok
+          notifempty
+          compress
+          delaycompress
+          create 0600 labread labread
+      }
+
+- name: Dependencies, pinned by hash, wheels only
+  ansible.builtin.pip:
+    requirements: "{{ lab_read_dir }}/requirements.txt"
+    virtualenv: "{{ lab_read_dir }}/venv"
+    virtualenv_command: python3 -m venv
+    extra_args: "--require-hashes --only-binary=:all:"
+  notify: Restart lab-read
+
+# One task per unit: a looped task notifies its handler for every item once any item
+# changes, so a change to lab-read's unit also restarted the indexer tunnel.
+- name: Tunnel service
+  ansible.builtin.template:
+    src: lab-read-tunnel.service.j2
+    dest: /etc/systemd/system/lab-read-tunnel.service
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart lab-read-tunnel
+
+- name: Lab-read service
+  ansible.builtin.template:
+    src: lab-read.service.j2
+    dest: /etc/systemd/system/lab-read.service
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart lab-read
+
+- name: Services on
+  ansible.builtin.systemd_service:
+    name: "{{ item }}"
+    enabled: true
+    state: started
+    daemon_reload: true
+  loop: [lab-read-tunnel, lab-read]

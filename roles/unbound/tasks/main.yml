@@ -1,0 +1,47 @@
+---
+- name: Install Unbound
+  ansible.builtin.apt:
+    name: unbound
+    state: present
+    update_cache: true
+
+- name: Configure Unbound as Pi-hole's resolver on port 5335
+  ansible.builtin.copy:
+    src: pi-hole.conf
+    dest: /etc/unbound/unbound.conf.d/pi-hole.conf
+    mode: "0644"
+  notify: Restart unbound
+
+- name: Move Unbound to port 5335 now, before Pi-hole's installer takes port 53
+  ansible.builtin.meta: flush_handlers
+
+- name: Gather service facts
+  ansible.builtin.service_facts:
+
+- name: Stop Unbound rewriting the Pi's own DNS settings
+  ansible.builtin.systemd_service:
+    name: unbound-resolvconf
+    enabled: false
+    state: stopped
+  when: "'unbound-resolvconf.service' in ansible_facts.services"
+
+- name: Forward lookups over DNS-over-TLS
+  ansible.builtin.template:
+    src: forward-tls.conf.j2
+    dest: /etc/unbound/unbound.conf.d/forward-tls.conf
+    mode: "0644"
+  when: unbound_forward_tls | bool
+  notify: Restart unbound
+
+- name: Remove the forwarder when it's turned off
+  ansible.builtin.file:
+    path: /etc/unbound/unbound.conf.d/forward-tls.conf
+    state: absent
+  when: not unbound_forward_tls | bool
+  notify: Restart unbound
+
+- name: Start Unbound
+  ansible.builtin.systemd_service:
+    name: unbound
+    enabled: true
+    state: started

@@ -1,0 +1,81 @@
+compose_env:
+  GRAFANA_OAUTH_CLIENT_SECRET: "{{ vault_grafana_oauth_client_secret }}"
+  # ntfy users and tokens. Single quotes keep compose from expanding the $ in the
+  # bcrypt hashes.
+  NTFY_AUTH_USERS: >-
+    'phone:{{ vault_ntfy_phone_password_hash }}:user,publisher:{{ vault_ntfy_publisher_password_hash }}:user'
+  NTFY_AUTH_TOKENS: >-
+    '{% for label, token in ntfy_publisher_tokens.items() %}publisher:{{ token }}:{{ label }}{{ '' if loop.last else ',' }}{% endfor %}'
+  NTFY_GRAFANA_TOKEN: "{{ vault_ntfy_token_grafana }}"
+compose_port_allowlist:
+  # Grafana: only Caddy, so its local login can't be used around Authentik's front door
+  - { port: 3000, allow: ["{{ addr.services }}"] }
+  # Prometheus has no login. Grafana and Uptime Kuma reach it over the Docker network,
+  # so nothing outside this host needs the port (threat model, 10).
+  - { port: 9090, allow: [] }
+  - { port: 3001, allow: ["{{ addr.services }}"] }   # Uptime Kuma: only Caddy, which puts Authentik in front; Kuma's own login is off
+  # Loki has no authentication (auth_enabled: false), so anyone who can reach 3100
+  # can push forged log lines, e.g. fake Suricata alerts (llm-alert-triage threat
+  # model, T2). Only Caddy on services, which adds TLS and one account per sender
+  # (loki.lab.example.com). Grafana reaches Loki over the Docker network and
+  # this host's own Alloy through 127.0.0.1, which isn't filtered.
+  # ntfy: only Caddy on services, which adds TLS (ntfy.lab.example.com).
+  # Grafana reaches it over the Docker network and netscan from this host.
+  - { port: 8080, allow: ["{{ addr.services }}"] }
+  - { port: 3100, allow: ["{{ addr.services }}"] }
+# One ntfy token per publisher (label: token), so each can be revoked alone.
+ntfy_publisher_tokens:
+  grafana: "{{ vault_ntfy_token_grafana }}"
+  wazuh: "{{ vault_ntfy_token_wazuh }}"
+  netscan: "{{ vault_ntfy_token_netscan }}"
+  llm-alert-triage: "{{ vault_ntfy_token_triage }}"
+  uptime-kuma: "{{ vault_ntfy_token_kuma }}"
+# grafana: provisioned data sources, alert rules and dashboards. prometheus: its
+# config is a single-file bind mount, which keeps the old file when it is replaced.
+compose_restart_on_change: [grafana, prometheus]
+# Alloy here pushes to Loki on this host directly, without TLS. The host still gets
+# a lab CA certificate (renewed by the alloy role) for the off-host backup.
+alloy_loki_url: http://127.0.0.1:3100/loki/api/v1/push
+alloy_loki_tls: false
+
+# Off-host backup (offsite_backup role; the lab account's backup bucket, terraform/stacks/lab/backups.tf). The role
+# may only upload under monitoring/. Prometheus and Loki data aren't copied: they
+# refill, and every config is in this repo. ntfy's user.db is rebuilt from the vault.
+offsite_backup_bucket: lab-backups-333333333333
+offsite_backup_profile_arn: arn:aws:rolesanywhere:us-east-1:333333333333:profile/00000000-0000-4000-8000-000000000001
+offsite_backup_role_arn: arn:aws:iam::333333333333:role/lab-backup-writer-monitoring
+offsite_backup_trust_anchor_arn: arn:aws:rolesanywhere:us-east-1:333333333333:trust-anchor/00000000-0000-4000-8000-000000000002
+offsite_backup_age_recipient: age1examplepublickey
+offsite_backup_dir: /opt/monitoring/backups
+offsite_backup_time: "04:30"
+offsite_backup_sqlite_jobs:
+  - name: kuma             # monitors, history, notification settings
+    volume: monitoring_kuma
+    db: kuma.db
+    files: [db-config.json, upload]
+  - name: grafana          # users, preferences, annotations (plugins download again)
+    volume: monitoring_grafana
+    db: grafana.db
+    files: []
+# Evidence (threat 8): Loki's chunks and index written since the last run, about
+# 300 MB a night. Local copies are kept a week, not two: Loki has them anyway.
+offsite_backup_helpers: [lab-loki-export]
+offsite_backup_cmd_jobs:
+  - { name: loki, ext: tar, command: '/usr/local/sbin/lab-loki-export "$1"' }
+offsite_backup_keep_days: 7
+offsite_backup_sources:
+  - /opt/monitoring/backups/kuma-20*.tgz
+  - /opt/monitoring/backups/grafana-20*.tgz
+  - /opt/monitoring/backups/loki-20*.tar
+
+# Proxmox guest, for snapshots before patching (playbooks/patch.yml)
+proxmox_guest: { type: pct, id: 160 }
+
+# Heartbeat (heartbeat role; the lab account, terraform/stacks/lab/heartbeat.tf): every 5 minutes
+# while these answer; no beat for 15 minutes emails from AWS (fix 11).
+heartbeat_profile_arn: arn:aws:rolesanywhere:us-east-1:333333333333:profile/00000000-0000-4000-8000-000000000003
+heartbeat_role_arn: arn:aws:iam::333333333333:role/lab-heartbeat-writer
+heartbeat_trust_anchor_arn: arn:aws:rolesanywhere:us-east-1:333333333333:trust-anchor/00000000-0000-4000-8000-000000000002
+heartbeat_checks:
+  - http://127.0.0.1:9090/-/healthy   # Prometheus
+  - http://127.0.0.1:3000/api/health  # Grafana

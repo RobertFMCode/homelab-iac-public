@@ -1,0 +1,19 @@
+suricata_home_net: "{{ lab_subnet }}"
+# false: one flow per connection even when the mirror sees it with different
+# VLAN tags (see tasks/main.yml).
+suricata_vlan_tracking: false
+suricata_disabled_groups:
+  - emerging-scada.rules
+# Hosts running Tailscale: their STUN (ET INFO 2016149, 2016150, 2033078) and
+# SSDP (ET DOS 2019102) alerts are suppressed in threshold.config.
+suricata_tailscale_hosts: []
+# Hosts whose "STREAM Packet with invalid timestamp" (2210044) alerts are
+# suppressed: harmless quirks of their TCP stack.
+suricata_timestamp_quirk_hosts: []
+# Rules dropped for every address: decoder events with no detection value that
+# flood the SIEM. Each entry says why.
+suricata_suppressed_everywhere:
+  # "SURICATA QUIC error on data": Suricata failed to parse a QUIC packet. One
+  # VPN client (QUIC to its provider) raised about 330,000 a day
+  # from Dec 18, enough to set off Wazuh's agent-flooding warning on pi4.
+  - { sid: 2231001, why: "QUIC error on data (parser event, VPN client QUIC)" }

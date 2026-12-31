@@ -1,0 +1,161 @@
+# Let's Encrypt through the lab's own Route 53 zone (fix 13; in the lab account,
+# terraform/stacks/lab/dns.tf, since Dec 28): the role may only change
+# _acme-challenge TXT records there, so it can't touch the main domain. Caddy's
+# own propagation check uses plain DNS on port 53, which is intercepted upstream
+# (see the Ansible Playbooks doc), so wait a fixed time and skip the check;
+# Route 53 publishes within a minute.
+(lab_dns) {
+    dns route53 {
+        hosted_zone_id Z0EXAMPLEZONEID
+        region us-east-1
+    }
+    propagation_delay 90s
+    propagation_timeout -1
+}
+
+# One wildcard Let's Encrypt certificate through the lab's Route 53 zone; Pi-hole points
+# these names at the services container (198.18.30.23). Addresses match
+# inventory/group_vars/all/main.yml.
+*.lab.example.com {
+    tls {
+        import lab_dns
+    }
+
+    # The attack lab gets none of these names. Its machines are attacked on purpose
+    # and need only loki.lab.example.com (its own block below) to ship logs, so
+    # sign-in pages, the password vault and dashboards refuse them (threat model, 5).
+    # They arrive as OPNsense's WAN address; both lab networks are listed so a NAT
+    # change can't open this up. Keep this handle first: the first match wins.
+    @lab remote_ip 198.18.60.0/24 198.19.10.0/24
+    handle @lab {
+        respond "not available from the lab network" 403
+    }
+
+    @grafana host grafana.lab.example.com
+    handle @grafana {
+        reverse_proxy 198.18.30.22:3000
+    }
+
+    # Uptime Kuma has no single sign-on of its own, so Caddy asks Authentik's embedded
+    # outpost first (proxy provider "Uptime Kuma", forward auth, authentik Admins only).
+    # Authentik lets /api/push/ and /api/badge/ through without a login.
+    @kuma host kuma.lab.example.com
+    handle @kuma {
+        route {
+            reverse_proxy /outpost.goauthentik.io/* 198.18.30.23:9080
+            forward_auth 198.18.30.23:9080 {
+                uri /outpost.goauthentik.io/auth/caddy
+                copy_headers X-Authentik-Username X-Authentik-Groups X-Authentik-Email X-Authentik-Name X-Authentik-Uid
+                trusted_proxies private_ranges
+            }
+            reverse_proxy 198.18.30.22:3001
+        }
+    }
+
+    @vault host vault.lab.example.com
+    handle @vault {
+        reverse_proxy vaultwarden:80
+    }
+
+    # ntfy on monitoring. Its accounts and tokens must not cross the network in clear
+    # text, so clients outside monitoring use this name; port 8080 there admits only
+    # this host. flush_interval -1 passes the subscription streams through unbuffered.
+    @ntfy host ntfy.lab.example.com
+    handle @ntfy {
+        reverse_proxy 198.18.30.22:8080 {
+            flush_interval -1
+        }
+    }
+
+    # Open WebUI on the AI PC, alone on the AI VLAN. It signs people in through
+    # Authentik (OpenID Connect, authentik Admins only) with its own login form off,
+    # and its port 8080 admits only this host. Voice needs this HTTPS name.
+    @assistant host assistant.lab.example.com
+    handle @assistant {
+        reverse_proxy 198.18.80.2:8080
+    }
+
+    # Velociraptor's console on the dfir VM (project 22), off unless in use: 502 then.
+    # It signs people in through Authentik (authentik Admins only). Its port 8889
+    # admits only this host, and Caddy checks its certificate against Velociraptor's
+    # own CA (velociraptor_ca.crt, the server's Client.ca_certificate) and name.
+    @dfir host dfir.lab.example.com
+    handle @dfir {
+        reverse_proxy https://198.18.30.26:8889 {
+            transport http {
+                tls_trusted_ca_certs /etc/caddy/velociraptor_ca.crt
+                tls_server_name VelociraptorServer
+            }
+        }
+    }
+
+    # Authentik (installed by hand, Phase 4, step 5); returns 502 until it is running
+    @auth host auth.lab.example.com
+    handle @auth {
+        reverse_proxy 198.18.30.23:9080
+    }
+
+    handle {
+        abort
+    }
+}
+
+# Loki on monitoring, which has no authentication of its own. Every host outside
+# monitoring pushes here with its own client certificate from the lab CA
+# (step-ca): <host>.lab.example.com, 24 hours, renewed by the alloy role.
+# Caddy checks any certificate it is given against the lab CA, and a push is let
+# through only for one of the names below; a sender is revoked by taking its name
+# out. falco (falcosidekick in k3d) has one too, kept valid by k3s-hardening's
+# scripts/falco-cert.sh. No push uses a password since Dec 22. The reader account
+# can only query. Every other path is refused. Port 3100 on monitoring admits only
+# this host.
+loki.lab.example.com {
+    # Served with the wildcard certificate, which already covers this name; the
+    # DNS settings are here only in case Caddy ever has to get one of its own.
+    tls {
+        import lab_dns
+        client_auth {
+            mode verify_if_given
+            trust_pool file /etc/caddy/lab_root_ca.crt
+        }
+    }
+
+    @push path /loki/api/v1/push
+    handle @push {
+        # Each listed certificate name has its own listener on the Loki relay
+        # (loki-relay.alloy), which sets the host label from it, so a sender can't
+        # store lines under another host's name (threat model, 12). Any other name,
+        # or no certificate, gets 403.
+        map {http.request.tls.client.san.dns_names.0} {loki_relay_port} {
+            pi3.lab.example.com      3201
+            pi4.lab.example.com      3202
+            pve.lab.example.com      3203
+            services.lab.example.com 3204
+            wazuh.lab.example.com    3205
+            canary.lab.example.com   3206
+            target01.lab.example.com 3207
+            falco.lab.example.com    3208
+            ubuntu-server.lab.example.com 3209
+            ca.lab.example.com       3210
+            dfir.lab.example.com     3211
+            default                         ""
+        }
+        @host_cert expression `{loki_relay_port} != ""`
+        handle @host_cert {
+            reverse_proxy loki-relay:{loki_relay_port}
+        }
+        handle {
+            respond "client certificate required" 403
+        }
+    }
+    @read path /ready /loki/api/v1/query /loki/api/v1/query_range /loki/api/v1/labels /loki/api/v1/label/*/values /loki/api/v1/series /loki/api/v1/index/stats /loki/api/v1/index/volume /loki/api/v1/index/volume_range
+    handle @read {
+        basic_auth {
+            reader {$LOKI_HASH_READER}
+        }
+        reverse_proxy 198.18.30.22:3100
+    }
+    handle {
+        respond 403
+    }
+}

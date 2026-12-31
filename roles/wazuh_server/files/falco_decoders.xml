@@ -1,0 +1,14 @@
+<!-- Falco events from falcosidekick's syslog output (the k3d cluster on the admin laptop).
+     Go's syslog writer stamps RFC 3339 time in UTC ("...Z"), which Wazuh's pre-decoder
+     doesn't parse, so the whole line arrives as the log: match the "Falco[pid]: " tag
+     and decode the JSON after it. The second decoder covers a header Wazuh did parse
+     (a numeric UTC offset), where only the JSON is left. -->
+<decoder name="falco">
+  <prematch type="pcre2">^\S+ \S+ Falco\[\d+\]: </prematch>
+  <plugin_decoder offset="after_prematch">JSON_Decoder</plugin_decoder>
+</decoder>
+
+<decoder name="falco">
+  <program_name>^Falco$</program_name>
+  <plugin_decoder>JSON_Decoder</plugin_decoder>
+</decoder>

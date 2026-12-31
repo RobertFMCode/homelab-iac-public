@@ -1,0 +1,6 @@
+base_packages: [vim, htop, curl, bind9-dnsutils, unattended-upgrades, ufw, gnupg]   # gnupg: apt_repository needs gpg; minimal LXC images lack it
+base_allowed_tcp: [22]
+base_allowed_tcp_from: []   # e.g. [{ port: 8080, from: [198.18.30.23] }]: only those sources
+base_allowed_udp: []
+base_manage_firewall: true
+base_remove_packages: []   # see inventory/group_vars/pis.yml

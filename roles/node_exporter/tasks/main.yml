@@ -1,0 +1,26 @@
+---
+- name: Install node exporter
+  ansible.builtin.apt:
+    name: prometheus-node-exporter
+    state: present
+    update_cache: true
+    install_recommends: false
+
+# The package recommends prometheus-node-exporter-collectors, which brought ipmitool,
+# openipmi, SNMP libraries and smartmontools to every host. Its apt, smartmon and nvme
+# textfile metrics aren't used, and openipmi fails at every boot of a VM, container or
+# Pi (no IPMI hardware), which stopped the patch playbook's failed-units check (Dec 22).
+- name: Remove the extra collectors and what they pulled in
+  ansible.builtin.apt:
+    name: [prometheus-node-exporter-collectors, ipmitool, openipmi]
+    state: absent
+    purge: true
+    autoremove: true
+
+- name: Let Prometheus scrape it
+  community.general.ufw:
+    rule: allow
+    port: "9100"
+    proto: tcp
+    from_ip: "{{ addr.monitoring }}"
+  when: base_manage_firewall | default(true) | bool

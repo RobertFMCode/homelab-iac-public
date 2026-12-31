@@ -1,0 +1,45 @@
+---
+# Uptime Kuma monitors, defined here instead of clicked together in its UI. The role
+# runs on the monitoring host and talks to Kuma on 127.0.0.1, where Kuma's own login
+# is off (Authentik guards it through Caddy). Monitors not listed here are left alone.
+uptime_kuma_api_url: http://127.0.0.1:3001
+uptime_kuma_venv: /opt/uptime-kuma-api
+# Python client: uptime-kuma-api2, the maintained fork of uptime-kuma-api (no release
+# since 2023, no Kuma 2 support). Same import name, so lucasheld.uptime_kuma works
+# unchanged; tested against Kuma 1.21.3 to 2.5.12. One maintainer, so the wheel is
+# pinned by its PyPI SHA-256.
+uptime_kuma_api_version: "2.11.2"
+uptime_kuma_wheel_sha256: 6af0eca90036159420a7d48f7fbed332a695405330fdad524ad1151732b64e8f
+uptime_kuma_interval: 60           # seconds between checks
+uptime_kuma_retries: 2             # failed checks in a row before Kuma calls it down
+
+# Kuma and ntfy share the monitoring stack's Docker network.
+uptime_kuma_ntfy_url: http://ntfy
+uptime_kuma_ntfy_topic: homelab
+uptime_kuma_ntfy_token: "{{ vault_ntfy_token_kuma }}"
+
+# Through Caddy, so the check covers DNS, TLS and the proxy as well as the service.
+uptime_kuma_monitors:
+  - { name: Grafana, type: http, url: "https://grafana.{{ lab_domain }}/api/health" }
+  - { name: Authentik, type: http, url: "https://auth.{{ lab_domain }}/-/health/live/" }
+  - { name: Vaultwarden, type: http, url: "https://vault.{{ lab_domain }}/alive" }
+  - { name: ntfy, type: http, url: "https://ntfy.{{ lab_domain }}/v1/health" }
+  # Inside the stack: Loki and Prometheus have no route through Caddy for Kuma.
+  - { name: Loki, type: http, url: "http://loki:3100/ready" }
+  - { name: Prometheus, type: http, url: "http://prometheus:9090/-/ready" }
+  # Self-signed certificates on the hosts themselves.
+  - { name: Wazuh dashboard, type: http, url: "https://{{ addr.wazuh }}/app/login", ignoreTls: true }
+  - name: Wazuh manager API
+    type: http
+    url: "https://{{ addr.wazuh }}:55000/"
+    ignoreTls: true
+    accepted_statuscodes: ["401"]   # up and asking for a login
+  - { name: Proxmox, type: http, url: "https://{{ addr.pve }}:8006/", ignoreTls: true }
+  - { name: Pi-hole admin, type: http, url: "http://{{ addr.pi3 }}/admin/" }
+  - name: Pi-hole DNS
+    type: dns
+    hostname: "grafana.{{ lab_domain }}"
+    dns_resolve_server: "{{ addr.pi3 }}"
+    dns_resolve_type: A
+    port: 53
+  - { name: Sensor (Pi 4), type: http, url: "http://{{ addr.pi4 }}:9100/metrics" }

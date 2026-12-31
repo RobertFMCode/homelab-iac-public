@@ -1,0 +1,96 @@
+---
+# Turns on SSH user certificates in the existing step-ca. The CA's own files live
+# beside the CA (lab_ca_host: the container on services, later the ca VM); this
+# edits them in place, so the CA keeps
+# its keys and the Wazuh VM's X.509 certificate is untouched.
+- name: Create the SSH user CA key if it doesn't exist (encrypted with the CA password)
+  ansible.builtin.command:
+    chdir: "{{ lab_ca_workdir }}"
+    cmd: >-
+      {{ lab_ca_exec }} sh -c
+      'test -f secrets/ssh_user_ca_key && echo exists ||
+      step crypto keypair certs/ssh_user_ca_key.pub secrets/ssh_user_ca_key
+      --kty EC --curve P-256 --password-file secrets/password'
+  register: step_ssh_key
+  changed_when: "'exists' not in step_ssh_key.stdout"
+
+- name: Write the certificate templates into the CA
+  ansible.builtin.shell:
+    chdir: "{{ lab_ca_workdir }}"
+    cmd: >-
+      set -o pipefail &&
+      printf '%s' {{ item.content | quote }} |
+      {{ lab_ca_exec }} sh -c
+      'mkdir -p templates/{{ item.dir }} && f=templates/{{ item.dir }}/{{ item.name }} &&
+      cat > $f.new && if cmp -s $f.new $f; then rm $f.new; echo same; else mv $f.new $f; fi'
+    executable: /bin/bash
+  loop:
+    - dir: ssh
+      name: lab-user.tpl
+      content: >-
+        {{ lookup('file', 'lab-user.tpl')
+           | replace('GROUP', step_ssh_group)
+           | replace('PRINCIPALS', step_ssh_principals | to_json) }}
+    - { dir: x509, name: deny.tpl, content: "{{ lookup('file', 'deny.tpl') }}" }
+  loop_control:
+    label: "{{ item.dir }}/{{ item.name }}"
+  register: step_ssh_templates
+  changed_when: "'same' not in step_ssh_templates.stdout"
+  notify: Restart step-ca
+
+- name: Read the CA configuration
+  ansible.builtin.command:
+    chdir: "{{ lab_ca_workdir }}"
+    cmd: "{{ lab_ca_exec }} cat config/ca.json"
+  register: step_ca_json
+  changed_when: false
+  check_mode: false   # read-only; dry runs need the answer
+
+- name: Work out the configuration with SSH and the Authentik provisioner
+  ansible.builtin.set_fact:
+    step_ca_conf_new: >-
+      {{ step_ca_conf | combine({
+           'ssh': {'userKey': lab_ca_dir ~ '/secrets/ssh_user_ca_key'},
+           'authority': step_ca_conf.authority | combine({
+             'provisioners': (step_ca_conf.authority.provisioners
+                              | rejectattr('name', 'equalto', step_ssh_oidc_name) | list)
+                             + [step_ssh_provisioner]})}) }}
+  vars:
+    step_ca_conf: "{{ step_ca_json.stdout | from_json }}"
+    step_ssh_provisioner:
+      type: OIDC
+      name: "{{ step_ssh_oidc_name }}"
+      clientID: "{{ step_ssh_oidc_client_id }}"
+      clientSecret: "{{ step_ssh_oidc_client_secret }}"
+      configurationEndpoint: "{{ step_ssh_oidc_discovery }}"
+      scopes: [openid, email, profile]   # Authentik sends the groups claim with profile
+      claims:
+        enableSSHCA: true
+        minUserSSHCertDuration: 5m
+        maxUserSSHCertDuration: "{{ step_ssh_cert_duration }}"
+        defaultUserSSHCertDuration: "{{ step_ssh_cert_duration }}"
+      options:
+        ssh: { templateFile: "{{ lab_ca_dir }}/templates/ssh/lab-user.tpl" }
+        x509: { templateFile: "{{ lab_ca_dir }}/templates/x509/deny.tpl" }
+
+- name: Back up and write the CA configuration when it changes
+  ansible.builtin.shell:
+    chdir: "{{ lab_ca_workdir }}"
+    cmd: >-
+      set -o pipefail &&
+      {{ lab_ca_exec }} cp config/ca.json config/ca.json.bak-$(date +%Y%m%d%H%M%S) &&
+      printf '%s' {{ step_ca_conf_new | to_nice_json | quote }} |
+      {{ lab_ca_exec }} sh -c 'cat > config/ca.json'
+    executable: /bin/bash
+  when: (step_ca_json.stdout | from_json) != step_ca_conf_new
+  changed_when: true
+  no_log: true   # the configuration holds the OIDC client secret
+  notify: Restart step-ca
+
+- name: Read the SSH user CA public key in OpenSSH form
+  ansible.builtin.command:
+    chdir: "{{ lab_ca_workdir }}"
+    cmd: "{{ lab_ca_exec }} step crypto key format --ssh certs/ssh_user_ca_key.pub"
+  register: step_ssh_user_ca_pub
+  changed_when: false
+  check_mode: false   # read-only; dry runs need the answer

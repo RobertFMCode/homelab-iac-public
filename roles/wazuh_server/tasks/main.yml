@@ -1,0 +1,331 @@
+---
+- name: Write the agent enrollment password
+  ansible.builtin.copy:
+    content: "{{ wazuh_enrollment_password }}\n"
+    dest: /var/ossec/etc/authd.pass
+    owner: root
+    group: wazuh
+    mode: "0640"
+  no_log: true
+  notify: Restart wazuh-manager
+
+- name: Require it to enroll an agent
+  ansible.builtin.replace:
+    path: /var/ossec/etc/ossec.conf
+    regexp: '<use_password>no</use_password>'
+    replace: '<use_password>yes</use_password>'
+  notify: Restart wazuh-manager
+
+- name: Install the OpenCanary rules
+  ansible.builtin.copy:
+    src: opencanary_rules.xml
+    dest: /var/ossec/etc/rules/opencanary_rules.xml
+    owner: wazuh
+    group: wazuh
+    mode: "0660"
+  notify: Restart wazuh-manager
+
+- name: Install the Falco decoders
+  ansible.builtin.copy:
+    src: falco_decoders.xml
+    dest: /var/ossec/etc/decoders/falco_decoders.xml
+    owner: wazuh
+    group: wazuh
+    mode: "0660"
+  notify: Restart wazuh-manager
+
+- name: Install the Falco rules
+  ansible.builtin.copy:
+    src: falco_rules.xml
+    dest: /var/ossec/etc/rules/falco_rules.xml
+    owner: wazuh
+    group: wazuh
+    mode: "0660"
+  notify: Restart wazuh-manager
+
+- name: Install the UniFi decoders and rules (UniFi gateway activity logs, CEF over syslog)
+  ansible.builtin.copy:
+    src: "{{ item.src }}"
+    dest: "/var/ossec/etc/{{ item.dir }}/{{ item.src }}"
+    owner: wazuh
+    group: wazuh
+    mode: "0660"
+  loop:
+    - { src: unifi_decoders.xml, dir: decoders }
+    - { src: unifi_rules.xml, dir: rules }
+    - { src: audit_rules.xml, dir: rules }
+    - { src: ufw_decoders.xml, dir: decoders }
+    - { src: aws_rules.xml, dir: rules }
+    - { src: lab_read_rules.xml, dir: rules }
+    - { src: ollama_rules.xml, dir: rules }
+    - { src: laptop_rules.xml, dir: rules }
+  loop_control:
+    label: "{{ item.src }}"
+  notify: Restart wazuh-manager
+
+# roles/ssh_access: alerts on any plain-key sign-in. Off until every host has only
+# the break-glass key, or every Ansible run would raise it.
+- name: The plain-key sign-in rule, once the rollout is done
+  ansible.builtin.copy:
+    src: ssh_access_rules.xml
+    dest: /var/ossec/etc/rules/ssh_access_rules.xml
+    owner: wazuh
+    group: wazuh
+    mode: "0660"
+  when: wazuh_ssh_access_rules | bool
+  notify: Restart wazuh-manager
+
+- name: No plain-key sign-in rule before then
+  ansible.builtin.file:
+    path: /var/ossec/etc/rules/ssh_access_rules.xml
+    state: absent
+  when: not wazuh_ssh_access_rules | bool
+  notify: Restart wazuh-manager
+
+- name: Install the ufw rules (the honeypot's address comes from the inventory)
+  ansible.builtin.template:
+    src: ufw_rules.xml.j2
+    dest: /var/ossec/etc/rules/ufw_rules.xml
+    owner: root
+    group: wazuh
+    mode: "0660"
+  notify: Restart wazuh-manager
+
+- name: Listen for syslog on TCP and UDP 514 from {{ wazuh_syslog_sources | join(', ') }}
+  ansible.builtin.blockinfile:
+    path: /var/ossec/etc/ossec.conf
+    marker: "<!-- {mark} ANSIBLE MANAGED: syslog -->"
+    insertafter: EOF
+    block: |
+      <ossec_config>
+      {# One block per protocol: Wazuh 4.14 accepts tcp,udp in one block but opens only TCP. #}
+      {% for proto in ['tcp', 'udp'] %}
+        <remote>
+          <connection>syslog</connection>
+          <port>514</port>
+          <protocol>{{ proto }}</protocol>
+      {% for ip in wazuh_syslog_sources %}
+          <allowed-ips>{{ ip }}</allowed-ips>
+      {% endfor %}
+        </remote>
+      {% endfor %}
+      </ossec_config>
+  notify: Restart wazuh-manager
+
+- name: Allow syslog through ufw from those hosts only
+  community.general.ufw:
+    rule: allow
+    port: "514"
+    proto: "{{ item.1 }}"
+    from_ip: "{{ item.0 }}"
+    comment: wazuh syslog
+  loop: "{{ wazuh_syslog_sources | product(['tcp', 'udp']) | list }}"
+
+- name: Add the ntfy integration's wrapper (Wazuh's own, which runs the .py of the same name)
+  ansible.builtin.copy:
+    src: /var/ossec/integrations/slack
+    dest: /var/ossec/integrations/custom-ntfy
+    remote_src: true
+    owner: root
+    group: wazuh
+    mode: "0750"
+  notify: Restart wazuh-manager
+
+- name: Add the ntfy integration
+  ansible.builtin.copy:
+    src: custom-ntfy.py
+    dest: /var/ossec/integrations/custom-ntfy.py
+    owner: root
+    group: wazuh
+    mode: "0750"
+
+- name: Send alerts to ntfy from level {{ wazuh_ntfy_level }}
+  ansible.builtin.blockinfile:
+    path: /var/ossec/etc/ossec.conf
+    marker: "<!-- {mark} ANSIBLE MANAGED: ntfy -->"
+    insertafter: EOF
+    block: |
+      <ossec_config>
+        <integration>
+          <name>custom-ntfy</name>
+          <hook_url>{{ wazuh_ntfy_url }}</hook_url>
+          <api_key>{{ wazuh_ntfy_token }}</api_key>
+          <level>{{ wazuh_ntfy_level }}</level>
+          <alert_format>json</alert_format>
+        </integration>
+      </ossec_config>
+  diff: false   # holds the ntfy token
+  notify: Restart wazuh-manager
+
+- name: Read CloudTrail through IAM Roles Anywhere (no access key)
+  when: wazuh_aws_bucket | length > 0
+  block:
+    - name: Create root's AWS folder
+      ansible.builtin.file:
+        path: /root/.aws
+        state: directory
+        mode: "0700"
+    - name: Get one-hour credentials through IAM Roles Anywhere
+      ansible.builtin.include_tasks: roles_anywhere.yml
+    - name: Read CloudTrail from {{ wazuh_aws_bucket }}
+      ansible.builtin.blockinfile:
+        path: /var/ossec/etc/ossec.conf
+        marker: "<!-- {mark} ANSIBLE MANAGED: aws -->"
+        insertafter: EOF
+        block: |
+          <ossec_config>
+            <wodle name="aws-s3">
+              <disabled>no</disabled>
+              <interval>{{ wazuh_aws_interval }}</interval>
+              <run_on_start>yes</run_on_start>
+              <skip_on_error>yes</skip_on_error>
+              <bucket type="cloudtrail">
+                <name>{{ wazuh_aws_bucket }}</name>
+                {{ '<aws_organization_id>' ~ wazuh_aws_organization_id ~ '</aws_organization_id>' if wazuh_aws_organization_id else '' }}
+                <aws_profile>lab-trail</aws_profile>
+              </bucket>
+            </wodle>
+          </ossec_config>
+      notify: Restart wazuh-manager
+
+- name: Read-only indexer accounts
+  vars:
+    api: https://127.0.0.1:9200/_plugins/_security/api
+  block:
+    - name: Role that can search the alerts and current-vulnerability indices only
+      ansible.builtin.uri:
+        url: "{{ api }}/roles/purple_reader"
+        method: PUT
+        url_username: admin
+        url_password: "{{ vault_wazuh_admin_password }}"
+        force_basic_auth: true
+        ca_path: "{{ wazuh_local_ca }}"
+        body_format: json
+        body:
+          cluster_permissions: [cluster_composite_ops_ro]
+          index_permissions:
+            - index_patterns: ["wazuh-alerts-*", "wazuh-states-vulnerabilities-*"]
+              allowed_actions: [read]
+        status_code: [200, 201]
+      register: wazuh_reader_role
+      changed_when: wazuh_reader_role.status == 201
+
+    - name: Look for the read-only accounts
+      ansible.builtin.uri:
+        url: "{{ api }}/internalusers/{{ item.user }}"
+        url_username: admin
+        url_password: "{{ vault_wazuh_admin_password }}"
+        force_basic_auth: true
+        ca_path: "{{ wazuh_local_ca }}"
+        status_code: [200, 404]
+      loop: "{{ wazuh_readers }}"
+      loop_control: { label: "{{ item.user }}" }
+      register: wazuh_reader_lookup
+      check_mode: false   # read-only; dry runs need the answer
+
+    - name: Create the missing read-only accounts
+      ansible.builtin.uri:
+        url: "{{ api }}/internalusers/{{ item.item.user }}"
+        method: PUT
+        url_username: admin
+        url_password: "{{ vault_wazuh_admin_password }}"
+        force_basic_auth: true
+        ca_path: "{{ wazuh_local_ca }}"
+        body_format: json
+        body:
+          password: "{{ item.item.password }}"
+          description: "{{ item.item.description }}"
+        status_code: [200, 201]
+      loop: "{{ wazuh_reader_lookup.results }}"
+      loop_control: { label: "{{ item.item.user }}" }
+      when: item.status == 404
+      changed_when: true
+      no_log: true
+
+    - name: Map the accounts to the role
+      ansible.builtin.uri:
+        url: "{{ api }}/rolesmapping/purple_reader"
+        method: PUT
+        url_username: admin
+        url_password: "{{ vault_wazuh_admin_password }}"
+        force_basic_auth: true
+        ca_path: "{{ wazuh_local_ca }}"
+        body_format: json
+        body:
+          users: "{{ wazuh_readers | map(attribute='user') | list }}"
+        status_code: [200, 201]
+      register: wazuh_reader_map
+      changed_when: wazuh_reader_map.status == 201
+
+- name: Tunnel-only login accounts
+  ansible.builtin.user:
+    name: "{{ item.user }}"
+    system: true
+    shell: /usr/sbin/nologin
+    home: "/var/lib/{{ item.user }}-tunnel"
+    create_home: true
+    password: "!"
+  loop: "{{ wazuh_tunnel_users }}"
+  loop_control: { label: "{{ item.user }}" }
+
+- name: Their keys may only forward to the indexer
+  ansible.posix.authorized_key:
+    user: "{{ item.user }}"
+    key: "{{ item.key }}"
+    key_options: 'restrict,port-forwarding,permitopen="127.0.0.1:9200",command="/usr/sbin/nologin"'
+    exclusive: true
+  loop: "{{ wazuh_tunnel_users }}"
+  loop_control: { label: "{{ item.user }}" }
+
+# "port-forwarding" in authorized_keys turns on remote forwards (-R) as well, which
+# would let the key open a listener on wazuh's localhost (tested Dec 25). sshd itself
+# limits these users to the one local forward.
+- name: Limit tunnel users to the one local forward in sshd
+  ansible.builtin.copy:
+    dest: /etc/ssh/sshd_config.d/30-tunnel-users.conf
+    content: |
+      # Managed by Ansible (wazuh_server: wazuh_tunnel_users)
+      {% for t in wazuh_tunnel_users %}
+      Match User {{ t.user }}
+          AllowTcpForwarding local
+          PermitOpen 127.0.0.1:9200
+          PermitListen none
+          AllowAgentForwarding no
+          AllowStreamLocalForwarding no
+          X11Forwarding no
+          PermitTTY no
+          PermitTunnel no
+          ForceCommand /usr/sbin/nologin
+      {% endfor %}
+    owner: root
+    group: root
+    mode: "0644"
+    validate: /usr/sbin/sshd -t -f %s
+  notify: Restart ssh
+
+# For the off-site backup (threat model, threat 13): the sign-on setup and the rest
+# of the security plugin's live configuration, as the indexer holds it, plus the
+# files on disk and the dashboard's settings. Read only.
+- name: Add the security configuration export
+  ansible.builtin.copy:
+    dest: /usr/local/sbin/lab-wazuh-security-export
+    mode: "0750"
+    content: |
+      #!/bin/sh
+      # lab-wazuh-security-export OUT: one archive of the live security config
+      # (securityadmin -backup), /etc/wazuh-indexer/opensearch-security and
+      # /etc/wazuh-dashboard. Fails unless the export holds config.yml.
+      set -eu
+      umask 077
+      d=$(mktemp -d)
+      trap 'rm -rf "$d"' EXIT
+      c=/etc/wazuh-indexer/certs
+      OPENSEARCH_JAVA_HOME=/usr/share/wazuh-indexer/jdk \
+        /usr/share/wazuh-indexer/plugins/opensearch-security/tools/securityadmin.sh \
+        -backup "$d/live" -nhnv -icl -h 127.0.0.1 \
+        -cacert "$c/root-ca.pem" -cert "$c/admin.pem" -key "$c/admin-key.pem" > "$d/export.log" 2>&1
+      [ -s "$d/live/config.yml" ] && [ -s "$d/live/roles_mapping.yml" ]
+      rm "$d/export.log"
+      cp -a /etc/wazuh-indexer/opensearch-security "$d/files"
+      cp -a /etc/wazuh-dashboard "$d/dashboard"
+      tar czf "$1" -C "$d" .

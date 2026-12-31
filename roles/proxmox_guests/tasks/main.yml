@@ -1,0 +1,186 @@
+---
+- name: Check for the Lab bridge
+  ansible.builtin.command: grep -q '^iface vmbr1' /etc/network/interfaces
+  register: pve_has_vmbr1
+  check_mode: false   # read-only; dry runs need the answer
+  changed_when: false
+  failed_when: false
+
+- name: Create and apply the Lab bridge (no physical port)
+  ansible.builtin.command: "{{ item }}"
+  loop:
+    - pvesh create /nodes/{{ pve_node }}/network --iface vmbr1 --type bridge --autostart 1 --comments "Lab network behind OPNsense"
+    - pvesh set /nodes/{{ pve_node }}/network
+  when: pve_has_vmbr1.rc != 0
+  changed_when: true
+
+- name: Find the downloaded Debian container template
+  ansible.builtin.shell: >-
+    set -o pipefail &&
+    pveam list local | awk '/debian-[0-9]+-standard_.*_{{ pve_ct_arch }}\./ {print $1}' | sort -V | tail -1
+  args:
+    executable: /bin/bash
+  register: pve_ct_tmpl
+  check_mode: false   # read-only; dry runs need the answer
+  changed_when: false
+  failed_when: pve_ct_tmpl.stdout | length == 0
+
+- name: List existing guests
+  ansible.builtin.command: pvesh get /cluster/resources --type vm --output-format json
+  register: pve_resources
+  check_mode: false   # read-only; dry runs need the answer
+  changed_when: false
+
+- name: Remember their IDs
+  ansible.builtin.set_fact:
+    pve_existing_ids: "{{ pve_resources.stdout | from_json | map(attribute='vmid') | list }}"
+
+# New guests get only the offline break-glass key (roles/ssh_access), not pve
+# root's authorized_keys, which used to put the old lab key and pve's own root key
+# on every guest. A new guest's first run therefore uses the break-glass key
+# (rule 100570 fires, as expected); that run's ssh_ca role then makes it accept
+# certificates. Until the break-glass key is set, root's file is used as before.
+- name: The keys new guests start with
+  ansible.builtin.copy:
+    dest: /root/lab-guest-keys.pub
+    content: |
+      from="{{ ssh_breakglass_from | default(admin_pcs) | join(',') }}" {{ ssh_breakglass_pubkey }}
+    owner: root
+    mode: "0600"
+  when: ssh_breakglass_pubkey | default('') | length > 0
+  notify: Give the VM template the guest keys
+
+- name: Update the template before any clone
+  ansible.builtin.meta: flush_handlers
+
+- name: Create the Docker containers on VLAN {{ pve_guest_vlan }}
+  ansible.builtin.command: >-
+    pct create {{ item.id }} {{ pve_ct_tmpl.stdout }}
+    --hostname {{ item.name }} --unprivileged 1 --features nesting=1,keyctl=1
+    --cores {{ item.cores }} --memory {{ item.memory }} --swap 512
+    --rootfs {{ pve_storage }}:{{ item.disk }}
+    --net0 name=eth0,bridge=vmbr0,tag={{ pve_guest_vlan }},ip={{ item.ip }}/24,gw={{ pve_guest_gw }}
+    --nameserver {{ addr.pi3 }} --searchdomain {{ lab_domain }}
+    --ssh-public-keys {{ pve_guest_keys_file }}
+    --onboot 1 --start 1
+  loop: "{{ pve_lxc_guests }}"
+  loop_control:
+    label: "{{ item.id }} {{ item.name }}"
+  when: item.id not in pve_existing_ids
+  changed_when: true
+
+- name: Clone the VMs from the Ubuntu template, on their bridge or VLAN {{ pve_guest_vlan }}
+  ansible.builtin.shell: >-
+    qm clone {{ pve_template_id }} {{ item.id }} --name {{ item.name }} --full &&
+    qm set {{ item.id }} --cores {{ item.cores }} --memory {{ item.memory }} --onboot {{ item.onboot | default(true) | ternary(1, 0) }}
+    --net0 virtio,bridge={{ item.bridge | default('vmbr0,tag=' ~ pve_guest_vlan) }}
+    --ipconfig0 ip={{ item.ip }}/24,gw={{ item.gw | default(pve_guest_gw) }}
+    --nameserver {{ item.dns | default(addr.pi3) }} --searchdomain {{ lab_domain }}
+    --sshkeys {{ pve_guest_keys_file }} &&
+    qm resize {{ item.id }} scsi0 {{ item.disk }} &&
+    qm start {{ item.id }}
+  loop: "{{ pve_vm_guests }}"
+  loop_control:
+    label: "{{ item.id }} {{ item.name }}"
+  when: item.id not in pve_existing_ids
+  changed_when: true
+
+- name: Build the OPNsense VM
+  when: pve_opnsense.id not in pve_existing_ids
+  vars:
+    iso: OPNsense-{{ pve_opnsense.version }}-dvd-amd64.iso
+    iso_dir: /var/lib/vz/template/iso
+  block:
+    - name: Look for the OPNsense installer image
+      ansible.builtin.stat:
+        path: "{{ iso_dir }}/{{ iso }}"
+      register: pve_opnsense_iso
+
+    - name: Download, check and unpack the OPNsense installer image
+      when: not pve_opnsense_iso.stat.exists
+      ansible.builtin.shell: |
+        set -euo pipefail
+        cd {{ iso_dir }}
+        want=$(curl -fsSL {{ pve_opnsense_mirror }}/OPNsense-{{ pve_opnsense.version }}-checksums-amd64.sha256 \
+               | sed -n 's/^SHA256 ({{ iso | regex_escape }}\.bz2) = //p')
+        [ -n "$want" ]
+        curl -fsSL -o {{ iso }}.bz2 {{ pve_opnsense_mirror }}/{{ iso }}.bz2
+        echo "$want  {{ iso }}.bz2" | sha256sum -c -
+        bunzip2 -f {{ iso }}.bz2
+      args:
+        executable: /bin/bash
+      changed_when: true
+
+    - name: Create and start the OPNsense VM, WAN on the Lab VLAN and LAN on vmbr1
+      ansible.builtin.command: >-
+        qm create {{ pve_opnsense.id }} --name {{ pve_opnsense.name }} --ostype other
+        --cores {{ pve_opnsense.cores }} --cpu host --memory {{ pve_opnsense.memory }}
+        --scsihw virtio-scsi-pci --scsi0 {{ pve_storage }}:{{ pve_opnsense.disk }}
+        --cdrom local:iso/{{ iso }} --boot order='scsi0;ide2'
+        --net0 virtio,bridge=vmbr0,tag={{ pve_opnsense.wan_vlan }}
+        --net1 virtio,bridge=vmbr1
+        --agent enabled=1 --onboot 1 --start 1
+      changed_when: true
+
+# The guest agent (OPNsense plugin os-qemu-guest-agent) lets pve read
+# /conf/config.xml for the off-site backup, with no network path or API key.
+# Turning it on takes effect at the VM's next full stop and start (qm shutdown, qm start).
+- name: Read the OPNsense VM's settings
+  ansible.builtin.command: qm config {{ pve_opnsense.id }}
+  register: pve_opnsense_config
+  changed_when: false
+  check_mode: false
+
+- name: Turn on the QEMU guest agent for OPNsense
+  ansible.builtin.command: qm set {{ pve_opnsense.id }} --agent enabled=1
+  when: >-
+    pve_opnsense_config.stdout is not search('(?m)^agent: *(1|enabled=1)')
+  changed_when: true
+
+- name: Add the OPNsense configuration reader
+  ansible.builtin.copy:
+    dest: /usr/local/sbin/lab-opnsense-config
+    mode: "0750"
+    content: |
+      #!/usr/bin/python3
+      """lab-opnsense-config OUT: OPNsense's /conf/config.xml through the QEMU guest
+      agent, written to OUT only if it is whole: an <opnsense> root with its system,
+      interfaces and revision sections and at least one firewall rule."""
+      import json, os, socket, subprocess, sys
+      import xml.etree.ElementTree as ET
+
+      out = sys.argv[1]
+      api = "/nodes/%s/qemu/{{ pve_opnsense.id }}/agent/file-read" % socket.gethostname()
+      raw = subprocess.run(["pvesh", "get", api, "--file", "/conf/config.xml",
+                            "--output-format", "json"],
+                           check=True, capture_output=True, text=True).stdout
+      reply = json.loads(raw)
+      if reply.get("truncated"):
+          sys.exit("config.xml came back truncated")
+      text = reply["content"]
+      root = ET.fromstring(text)
+      problems = [what for what, ok in [
+          ("root is not <opnsense>", root.tag == "opnsense"),
+          ("no <system>", root.find("system") is not None),
+          ("no interfaces", len(root.findall("interfaces/*")) > 0),
+          ("no revision time", root.findtext("revision/time") is not None),
+          ("no firewall rules", len(root.findall("OPNsense/Firewall/Filter/rules/rule"))
+                                + len(root.findall("filter/rule")) > 0),
+      ] if not ok]
+      if problems:
+          sys.exit("config.xml looks wrong: " + "; ".join(problems))
+      fd = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+      with os.fdopen(fd, "w") as f:
+          f.write(text)
+
+- name: Wait for SSH on every guest
+  ansible.builtin.wait_for:
+    host: "{{ item.ip }}"
+    port: 22
+    timeout: 300
+  delegate_to: localhost   # pve can't reach the lab behind OPNsense; the admin laptop can
+  become: false
+  loop: "{{ pve_lxc_guests + pve_vm_guests }}"
+  loop_control:
+    label: "{{ item.name }}"
+  when: not ansible_check_mode

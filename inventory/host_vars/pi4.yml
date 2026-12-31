@@ -1,0 +1,20 @@
+alloy_file_jobs:
+  - { job: suricata, path: /var/log/suricata/eve.json }
+  - { job: zeek, path: /opt/zeek/spool/zeek/*.log }    # logs/current links here
+alloy_groups: [systemd-journal, adm, zeek]   # Zeek's log folders are open only to its group
+wazuh_json_logs:
+  # Suricata's stats records have about 456 fields, over the manager's JSON decoder
+  # limit of 256: each one logged 200 errors (90,000 an hour), and no rule uses
+  # them. Loki still gets them through Alloy.
+  - path: /var/log/suricata/eve.json
+    ignore: ['"event_type":"stats"']
+ansible_become_password: "{{ vault_pi4_become_password }}"
+tailscale_routes: []                    # plain tailnet machine; pve is the subnet router
+# Tailscale nodes whose STUN and SSDP alerts Suricata suppresses. The phone has
+# no DHCP reservation, so if its address changes these alerts come back.
+suricata_tailscale_hosts:
+  - "{{ addr.pve }}"
+  - "{{ addr.pi4 }}"
+  - 198.18.20.50    # phone (Tailscale over Wi-Fi)
+suricata_timestamp_quirk_hosts:
+  - 198.18.10.1      # UniFi gateway (UniFi inform, port 8080)

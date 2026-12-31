@@ -1,0 +1,105 @@
+---
+- name: Add the Wazuh signing key
+  ansible.builtin.get_url:
+    url: https://packages.wazuh.com/key/GPG-KEY-WAZUH
+    dest: /usr/share/keyrings/wazuh.asc
+    mode: "0644"
+
+- name: Add the Wazuh APT repo
+  ansible.builtin.apt_repository:
+    repo: "deb [signed-by=/usr/share/keyrings/wazuh.asc] https://packages.wazuh.com/4.x/apt/ stable main"
+    filename: wazuh
+
+- name: Hold the agent at the manager's version
+  ansible.builtin.copy:
+    dest: /etc/apt/preferences.d/wazuh-agent
+    content: |
+      # Managed by Ansible (wazuh_agent_version): the manager refuses newer agents.
+      Package: wazuh-agent
+      Pin: version {{ wazuh_agent_version }}-*
+      Pin-Priority: 1001
+    mode: "0644"
+  when: wazuh_agent_version | length > 0
+
+- name: Install the agent, pointed at the manager
+  ansible.builtin.apt:
+    name: "wazuh-agent{{ '=' ~ wazuh_agent_version ~ '-*' if wazuh_agent_version | length > 0 else '' }}"
+    state: present
+    update_cache: true
+  environment:
+    WAZUH_MANAGER: "{{ addr.wazuh }}"
+    WAZUH_AGENT_NAME: "{{ inventory_hostname }}"
+
+- name: Check whether this agent has enrolled
+  ansible.builtin.stat:
+    path: /var/ossec/etc/client.keys
+  register: wazuh_client_keys
+
+- name: Enroll with the manager's password
+  when: not wazuh_client_keys.stat.exists or wazuh_client_keys.stat.size == 0
+  block:
+    - name: Write the enrollment password for the agent's first start
+      ansible.builtin.copy:
+        content: "{{ wazuh_enrollment_password }}\n"
+        dest: /var/ossec/etc/authd.pass
+        owner: root
+        group: wazuh
+        mode: "0640"
+      no_log: true
+
+    - name: Start the agent, which enrolls
+      ansible.builtin.systemd_service:
+        name: wazuh-agent
+        enabled: true
+        state: restarted
+
+    - name: Wait for the agent's key
+      ansible.builtin.wait_for:
+        path: /var/ossec/etc/client.keys
+        search_regex: '^\d+ '
+        timeout: 120
+
+- name: Remove the enrollment password (only an unenrolled agent needs it)
+  ansible.builtin.file:
+    path: /var/ossec/etc/authd.pass
+    state: absent
+
+- name: Forward extra JSON logs
+  ansible.builtin.blockinfile:
+    path: /var/ossec/etc/ossec.conf
+    marker: "<!-- {mark} ANSIBLE MANAGED JSON LOGS -->"
+    block: |
+      <ossec_config>
+      {% for f in wazuh_json_logs %}
+        <localfile>
+          <log_format>json</log_format>
+          <location>{{ f.path | default(f) }}</location>
+      {% for pattern in f.ignore | default([]) if f is mapping %}
+          <ignore type="PCRE2">{{ pattern }}</ignore>
+      {% endfor %}
+        </localfile>
+      {% endfor %}
+      </ossec_config>
+  when: wazuh_json_logs | length > 0
+  notify: Restart wazuh-agent
+
+- name: Watch extra files in real time
+  ansible.builtin.blockinfile:
+    path: /var/ossec/etc/ossec.conf
+    marker: "<!-- {mark} ANSIBLE MANAGED FIM -->"
+    block: |
+      <ossec_config>
+        <syscheck>
+      {% for f in wazuh_fim_realtime %}
+          <directories realtime="yes" check_all="yes" report_changes="{{ 'yes' if f.report_changes | default(false) else 'no' }}">{{ f.path }}</directories>
+      {% endfor %}
+        </syscheck>
+      </ossec_config>
+  when: wazuh_fim_realtime | length > 0
+  notify: Restart wazuh-agent
+
+- name: Start the agent
+  ansible.builtin.systemd_service:
+    name: wazuh-agent
+    enabled: true
+    state: started

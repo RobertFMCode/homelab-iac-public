@@ -1,0 +1,5 @@
+---
+# Every host accepts SSH user certificates from the lab CA, for its own login name
+# only (the principal must equal the account). authorized_keys keeps working as
+# the fallback until every host has passed a certificate-only sign-in.
+ssh_ca_login_users: ["{{ ansible_user }}"]

@@ -1,0 +1,49 @@
+# Services stack (build guide Phase 4, step 4). The compose_stack role writes .env
+# (LOKI_HASH_READER) from the vault; it never goes in Git. Authentik is installed by
+# hand in /opt/authentik (Phase 4, step 5) and is not part of this stack.
+services:
+  caddy:
+    # Built, scanned and signed in CI (.github/workflows/caddy-image.yml); the
+    # compose_stack role checks the signature before this starts. The ref, by
+    # digest, is services_caddy_image in host_vars.
+    image: ${CADDY_IMAGE:?}
+    env_file: .env
+    environment:
+      # Route 53 for the wildcard certificate (fix 13): credentials through Roles
+      # Anywhere with this host's lab CA certificate, read-only from the host.
+      AWS_CONFIG_FILE: /etc/caddy/aws/config
+      AWS_PROFILE: lab-dns
+    ports: ["80:80", "443:443"]
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./aws:/etc/caddy/aws:ro
+      - /etc/alloy/client.crt:/run/lab-cert/client.crt:ro
+      - /etc/alloy/client.key:/run/lab-cert/client.key:ro
+      - ./lab_root_ca.crt:/etc/caddy/lab_root_ca.crt:ro   # trusts client certificates from step-ca (Loki)
+      - ./velociraptor_ca.crt:/etc/caddy/velociraptor_ca.crt:ro   # pins the dfir console's certificate (project 22)
+      - caddy_data:/data
+    restart: unless-stopped
+  vaultwarden:
+    image: vaultwarden/server:1.38.0@sha256:56a42f2a8c00a9cdc4ba9e4bcbbe752799d2fa602544b380aa487ca1013ff950
+    environment:
+      DOMAIN: https://vault.lab.example.com
+      SIGNUPS_ALLOWED: "false"   # closed Dec 14 once the account existed; set "true" briefly to add a user
+    volumes: [vw:/data]
+    restart: unless-stopped
+  # Loki relay (threat model, fix 12): Caddy passes each certificate-checked push to
+  # the listener for that sender (3201-3211, loki-relay.alloy), which sets the host
+  # label before forwarding to Loki on monitoring. No published ports: only Caddy,
+  # on this stack's network, reaches it. Same Alloy version as the hosts.
+  loki-relay:
+    image: grafana/alloy:v1.22.1@sha256:74a1164f67d9ca7aa08e2d83cbe757bfcc1347376f89b90ac41ab1b668881ee9
+    command:
+      - run
+      - --server.http.listen-addr=127.0.0.1:12345
+      - --storage.path=/var/lib/alloy/data
+      - /etc/alloy/config.alloy
+    volumes:
+      - ./loki-relay.alloy:/etc/alloy/config.alloy:ro
+    restart: unless-stopped
+volumes:
+  caddy_data: {}
+  vw: {}

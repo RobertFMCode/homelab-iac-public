@@ -1,0 +1,10 @@
+---
+skip_list:
+  # Roles share variables on purpose (sniff_interface is read by suricata,
+  # wazuh_json_logs and alloy_file_jobs are set in host_vars), so short names stay.
+  - var-naming[no-role-prefix]
+exclude_paths:
+  - aws/   # CloudFormation templates (their !Ref tags aren't Ansible YAML); cfn-lint checks them
+  - roles/authentik/files/blueprints/   # Authentik blueprints (their !Find and !KeyOf tags aren't Ansible YAML)
+kinds:
+  - tasks: "playbooks/tasks/*.yml"   # task files included by playbooks (patch.yml)

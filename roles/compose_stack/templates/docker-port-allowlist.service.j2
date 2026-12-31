@@ -1,0 +1,14 @@
+# Managed by Ansible (compose_stack)
+[Unit]
+Description=Limit who can reach published Docker ports
+After=docker.service
+Requires=docker.service
+PartOf=docker.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/docker-port-allowlist
+
+[Install]
+WantedBy=docker.service

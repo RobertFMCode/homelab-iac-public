@@ -1,0 +1,15 @@
+*.retry
+.vault_pass*
+__pycache__/
+*.pem
+*.key
+.molecule/
+.ansible/
+# Terraform working files; state lives in S3 (terraform/backend.hcl)
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+
+# The auto-fix Lambda's zip, built by Terraform at plan time
+terraform/stacks/lab/.build/

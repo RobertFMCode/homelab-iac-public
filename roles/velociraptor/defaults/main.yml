@@ -1,0 +1,54 @@
+---
+# Velociraptor (roadmap project 22): one server on the dfir VM, agents on the lab
+# bridge. Upstream signs the unpacked binary with GPG key
+# 0572F28B4EF19A043F4CBBE0B22A7FB19CB6CFA1 (docs.velociraptor.app/downloads); the
+# signature was checked when these sums were pinned. Bump all three together.
+# renovate: datasource=github-releases depName=Velocidex/velociraptor
+velociraptor_version: v0.77.6
+velociraptor_gz_sha256: 6ee4889530aa4fff2d333e6908d0fa67b72c40f6a95782d4d7721dd25c3fea49
+velociraptor_bin_sha256: da1fe7d93def55dbf390f09667abbab94c47f1070bdc6e65199518166271e314
+
+# server or client (set by the play)
+velociraptor_mode: client
+velociraptor_bin: /usr/local/bin/velociraptor
+velociraptor_dir: /etc/velociraptor
+
+# Server. Its keys are generated once, on the VM, into base.config.yaml and never
+# leave it; Ansible merges velociraptor_server_settings over them into
+# server.config.yaml on every run.
+velociraptor_user: velociraptor
+velociraptor_data: /var/lib/velociraptor
+velociraptor_addr: "{{ addr.dfir }}"
+velociraptor_public_name: "dfir.{{ lab_domain }}"
+velociraptor_admins: []           # Authentik usernames given the administrator role
+velociraptor_oidc_client_secret: ""
+velociraptor_server_settings:
+  Client:
+    server_urls: ["https://{{ velociraptor_addr }}:8000/"]
+  Frontend:
+    hostname: "{{ velociraptor_addr }}"
+    bind_address: 0.0.0.0
+    bind_port: 8000
+  GUI:
+    # Reached only through Caddy on services (base_allowed_tcp_from and allowed_cidr);
+    # Caddy speaks TLS to it and pins Velociraptor's own CA.
+    bind_address: 0.0.0.0
+    bind_port: 8889
+    allowed_cidr: ["{{ addr.services }}/32"]
+    public_url: "https://{{ velociraptor_public_name }}/app/index.html"
+    authenticator:
+      type: oidc
+      oidc_name: Authentik       # also part of the callback path: /auth/oidc/Authentik/callback
+      oidc_issuer: "https://auth.{{ lab_domain }}/application/o/velociraptor/"
+      oauth_client_id: velociraptor
+      oauth_client_secret: "{{ velociraptor_oidc_client_secret }}"
+      # The Authentik username, which is unique, instead of an email claim that would
+      # have to be marked verified.
+      claims:
+        username: preferred_username
+      default_session_expiry_min: 480
+  Datastore:
+    location: "{{ velociraptor_data }}"
+    filestore_directory: "{{ velociraptor_data }}"
+  Logging:
+    output_directory: "{{ velociraptor_data }}/logs"

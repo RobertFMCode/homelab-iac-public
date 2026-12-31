@@ -1,0 +1,4 @@
+---
+- name: Deploy zeek
+  ansible.builtin.command: /opt/zeek/bin/zeekctl deploy
+  changed_when: true

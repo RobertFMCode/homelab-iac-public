@@ -1,0 +1,26 @@
+# The lab CA (fix 8 of the home lab threat model): step-ca alone on a VM, installed
+# from smallstep's package, no Docker. Port 9000 only from step_ca_clients.
+base_allowed_tcp_from:
+  - { port: 9000, from: "{{ step_ca_clients }}" }
+
+# Holds the CA since the move (playbooks/ca-move.yml).
+step_ca_enabled: true
+
+# Off-host backup (offsite_backup role; the lab account's backup bucket, terraform/stacks/lab/backups.tf): the
+# whole CA folder nightly, step-ca stopped for the seconds tar takes, age-encrypted,
+# uploaded under ca/. The root key isn't in it; it is offline (roles/step_ca/README.md).
+offsite_backup_bucket: lab-backups-333333333333
+offsite_backup_profile_arn: arn:aws:rolesanywhere:us-east-1:333333333333:profile/00000000-0000-4000-8000-000000000001
+offsite_backup_role_arn: arn:aws:iam::333333333333:role/lab-backup-writer-ca
+offsite_backup_trust_anchor_arn: arn:aws:rolesanywhere:us-east-1:333333333333:trust-anchor/00000000-0000-4000-8000-000000000002
+offsite_backup_age_recipient: age1examplepublickey
+offsite_backup_dir: /var/backups/lab-ca
+offsite_backup_time: "04:45"
+offsite_backup_uploader: boto3
+offsite_backup_dir_jobs:
+  - { name: ca, path: /etc/step-ca, stop: step-ca }
+offsite_backup_sources:
+  - /var/backups/lab-ca/ca-20*.tgz
+
+# Proxmox guest, for snapshots before patching (playbooks/patch.yml)
+proxmox_guest: { type: qm, id: 130 }

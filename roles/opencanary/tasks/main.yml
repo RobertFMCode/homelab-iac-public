@@ -1,0 +1,88 @@
+---
+- name: Install Python and the build tools (simplejson only ships as source)
+  ansible.builtin.apt:
+    name: [python3-venv, python3-dev, build-essential, libssl-dev, libffi-dev]
+    state: present
+    update_cache: true
+
+- name: Create the opencanary user
+  ansible.builtin.user:
+    name: opencanary
+    system: true
+    shell: /usr/sbin/nologin
+    home: "{{ opencanary_venv }}"
+    create_home: false
+
+- name: Install OpenCanary into its own virtualenv
+  ansible.builtin.pip:
+    name: "opencanary=={{ opencanary_version }}"
+    virtualenv: "{{ opencanary_venv }}"
+    virtualenv_command: python3 -m venv
+  notify: Restart opencanary
+
+- name: Create the config and log folders
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: "{{ item.owner }}"
+    group: "{{ item.owner }}"
+    mode: "0755"
+  loop:
+    - { path: /etc/opencanaryd, owner: root }
+    - { path: "{{ opencanary_log | dirname }}", owner: opencanary }
+
+- name: Find the default config of the installed version
+  ansible.builtin.find:
+    paths: "{{ opencanary_venv }}/lib"
+    patterns: settings.json
+    recurse: true
+  register: opencanary_defaults_file
+
+- name: Read it
+  ansible.builtin.slurp:
+    src: "{{ (opencanary_defaults_file.files | map(attribute='path') | select('search', '/opencanary/data/') | first) }}"
+  register: opencanary_defaults
+
+- name: Write the config (defaults, the decoys above, JSON lines to a log file)
+  ansible.builtin.copy:
+    dest: /etc/opencanaryd/opencanary.conf
+    mode: "0644"
+    content: >-
+      {{ (opencanary_defaults.content | b64decode | from_json)
+         | combine(opencanary_settings)
+         | combine({'device.node_id': opencanary_node_id,
+                    'logger': {'class': 'PyLogger', 'kwargs': {
+                      'formatters': {'plain': {'format': '%(message)s'}},
+                      'handlers': {'file': {'class': 'logging.FileHandler',
+                                            'filename': opencanary_log,
+                                            'formatter': 'plain'}}}}})
+         | to_nice_json }}
+  notify: Restart opencanary
+
+- name: Keep a week of logs
+  ansible.builtin.copy:
+    dest: /etc/logrotate.d/opencanary
+    mode: "0644"
+    content: |
+      {{ opencanary_log }} {
+          daily
+          rotate 7
+          compress
+          missingok
+          notifempty
+          copytruncate
+      }
+
+- name: Install the systemd unit
+  ansible.builtin.template:
+    src: opencanary.service.j2
+    dest: /etc/systemd/system/opencanary.service
+    mode: "0644"
+  notify: Restart opencanary
+
+- name: Start OpenCanary now and at boot
+  ansible.builtin.systemd_service:
+    name: opencanary
+    enabled: true
+    state: started
+    daemon_reload: true

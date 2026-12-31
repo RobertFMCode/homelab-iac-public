@@ -1,0 +1,17 @@
+---
+- name: Download Docker's install script
+  ansible.builtin.get_url:
+    url: https://get.docker.com
+    dest: /root/get-docker.sh
+    mode: "0700"
+
+- name: Install Docker and the compose plugin
+  ansible.builtin.command: sh /root/get-docker.sh
+  args:
+    creates: /usr/bin/docker
+
+- name: Start Docker
+  ansible.builtin.systemd_service:
+    name: docker
+    enabled: true
+    state: started

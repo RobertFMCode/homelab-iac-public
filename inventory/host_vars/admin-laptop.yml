@@ -1,0 +1,19 @@
+# Fix 7 of the home lab threat model: the admin laptop is watched like a server.
+# Applied only by playbooks/laptop.yml, which asks for the sudo password (-K).
+
+# The manager refuses agents newer than itself, and the laptop takes updates from
+# its own update manager, so the agent is held at the manager's version.
+wazuh_agent_version: "4.14.12"
+
+# Real-time FIM on what lets the laptop into the lab. Never report_changes here:
+# a diff would copy private keys and the vault password to the manager.
+wazuh_fim_realtime:
+  - { path: /home/admin/.ssh }
+  - { path: /home/admin/.ansible/vault_pass.txt }
+  - { path: /home/admin/.config/lab-backup }
+
+# auditd: the usual lab rules, plus every open of the lab's two secret files.
+auditd_ssh_dirs: [/root/.ssh, /home/admin/.ssh]
+auditd_secret_files:
+  - { path: /home/admin/.ansible/vault_pass.txt, key: lab_vault_pass_read }
+  - { path: /home/admin/.config/lab-backup/age.key, key: lab_backup_key_read }

@@ -1,0 +1,4 @@
+---
+- name: Bring the sniffing port up
+  ansible.builtin.command: nmcli connection up sniff
+  changed_when: true

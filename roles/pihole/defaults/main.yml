@@ -1,0 +1,12 @@
+pihole_interface: eth0
+pihole_local_records:
+  - { name: "pve.{{ lab_domain }}", ip: "{{ addr.pve }}" }
+  - { name: "grafana.{{ lab_domain }}", ip: "{{ addr.services }}" }
+  - { name: "kuma.{{ lab_domain }}", ip: "{{ addr.services }}" }
+  - { name: "vault.{{ lab_domain }}", ip: "{{ addr.services }}" }
+  - { name: "auth.{{ lab_domain }}", ip: "{{ addr.services }}" }
+  - { name: "ntfy.{{ lab_domain }}", ip: "{{ addr.services }}" }
+  - { name: "loki.{{ lab_domain }}", ip: "{{ addr.services }}" }
+  - { name: "ca.{{ lab_domain }}", ip: "{{ lab_ca_addr }}" }
+  - { name: "assistant.{{ lab_domain }}", ip: "{{ addr.services }}" }
+  - { name: "dfir.{{ lab_domain }}", ip: "{{ addr.services }}" }

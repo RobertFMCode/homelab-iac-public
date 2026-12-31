@@ -1,0 +1,227 @@
+// Loki relay (threat model, fix 12). Caddy checks each push's client certificate and
+// sends it to the listener for that certificate's name only (the map in the
+// Caddyfile's loki site). Each listener then sets the host label itself, so a
+// sender can't store lines under another host's name. The values are the labels
+// the hosts already used, so dashboards and alerts are unchanged.
+//
+// Adding a sender: a listener and a relabel here, a line in the Caddyfile's map,
+// and the port in compose's comment. The ports are reachable only on the stack's
+// Docker network.
+//
+//   certificate                       listener  host label
+//   pi3.lab.example.com        3201      dns01
+//   pi4.lab.example.com        3202      sensor01
+//   pve.lab.example.com        3203      pve
+//   services.lab.example.com   3204      services
+//   wazuh.lab.example.com      3205      wazuh
+//   canary.lab.example.com     3206      decoy01
+//   target01.lab.example.com   3207      target01
+//   falco.lab.example.com      3208      falco
+//   ubuntu-server.lab.example.com  3209  ubuntu-server (the AI PC)
+//   ca.lab.example.com         3210      ca (the lab CA's VM, fix 8)
+//   dfir.lab.example.com       3211      dfir (Velociraptor, project 22)
+
+loki.write "monitoring" {
+  endpoint {
+    url = "http://198.18.30.22:3100/loki/api/v1/push"
+  }
+}
+
+// pi3
+loki.source.api "pi3" {
+  http {
+    listen_address = "0.0.0.0"
+    listen_port    = 3201
+  }
+  use_incoming_timestamp = true
+  forward_to             = [loki.relabel.pi3.receiver]
+}
+
+loki.relabel "pi3" {
+  rule {
+    target_label = "host"
+    replacement  = "dns01"
+  }
+  forward_to = [loki.write.monitoring.receiver]
+}
+
+// pi4
+loki.source.api "pi4" {
+  http {
+    listen_address = "0.0.0.0"
+    listen_port    = 3202
+  }
+  use_incoming_timestamp = true
+  forward_to             = [loki.relabel.pi4.receiver]
+}
+
+loki.relabel "pi4" {
+  rule {
+    target_label = "host"
+    replacement  = "sensor01"
+  }
+  forward_to = [loki.write.monitoring.receiver]
+}
+
+// pve
+loki.source.api "pve" {
+  http {
+    listen_address = "0.0.0.0"
+    listen_port    = 3203
+  }
+  use_incoming_timestamp = true
+  forward_to             = [loki.relabel.pve.receiver]
+}
+
+loki.relabel "pve" {
+  rule {
+    target_label = "host"
+    replacement  = "pve"
+  }
+  forward_to = [loki.write.monitoring.receiver]
+}
+
+// services
+loki.source.api "services" {
+  http {
+    listen_address = "0.0.0.0"
+    listen_port    = 3204
+  }
+  use_incoming_timestamp = true
+  forward_to             = [loki.relabel.services.receiver]
+}
+
+loki.relabel "services" {
+  rule {
+    target_label = "host"
+    replacement  = "services"
+  }
+  forward_to = [loki.write.monitoring.receiver]
+}
+
+// wazuh
+loki.source.api "wazuh" {
+  http {
+    listen_address = "0.0.0.0"
+    listen_port    = 3205
+  }
+  use_incoming_timestamp = true
+  forward_to             = [loki.relabel.wazuh.receiver]
+}
+
+loki.relabel "wazuh" {
+  rule {
+    target_label = "host"
+    replacement  = "wazuh"
+  }
+  forward_to = [loki.write.monitoring.receiver]
+}
+
+// canary (hostname decoy01)
+loki.source.api "canary" {
+  http {
+    listen_address = "0.0.0.0"
+    listen_port    = 3206
+  }
+  use_incoming_timestamp = true
+  forward_to             = [loki.relabel.canary.receiver]
+}
+
+loki.relabel "canary" {
+  rule {
+    target_label = "host"
+    replacement  = "decoy01"
+  }
+  forward_to = [loki.write.monitoring.receiver]
+}
+
+// target01
+loki.source.api "target01" {
+  http {
+    listen_address = "0.0.0.0"
+    listen_port    = 3207
+  }
+  use_incoming_timestamp = true
+  forward_to             = [loki.relabel.target01.receiver]
+}
+
+loki.relabel "target01" {
+  rule {
+    target_label = "host"
+    replacement  = "target01"
+  }
+  forward_to = [loki.write.monitoring.receiver]
+}
+
+// falco (falcosidekick in the laptop's k3d cluster; its events carry hostname and
+// cluster labels of their own, which stay)
+loki.source.api "falco" {
+  http {
+    listen_address = "0.0.0.0"
+    listen_port    = 3208
+  }
+  use_incoming_timestamp = true
+  forward_to             = [loki.relabel.falco.receiver]
+}
+
+loki.relabel "falco" {
+  rule {
+    target_label = "host"
+    replacement  = "falco"
+  }
+  forward_to = [loki.write.monitoring.receiver]
+}
+
+// ubuntu-server (the AI PC; component labels can't hold a hyphen)
+loki.source.api "ubuntu_server" {
+  http {
+    listen_address = "0.0.0.0"
+    listen_port    = 3209
+  }
+  use_incoming_timestamp = true
+  forward_to             = [loki.relabel.ubuntu_server.receiver]
+}
+
+loki.relabel "ubuntu_server" {
+  rule {
+    target_label = "host"
+    replacement  = "ubuntu-server"
+  }
+  forward_to = [loki.write.monitoring.receiver]
+}
+
+// ca (the lab CA's VM since fix 8; its pushes were refused until this listener)
+loki.source.api "ca" {
+  http {
+    listen_address = "0.0.0.0"
+    listen_port    = 3210
+  }
+  use_incoming_timestamp = true
+  forward_to             = [loki.relabel.ca.receiver]
+}
+
+loki.relabel "ca" {
+  rule {
+    target_label = "host"
+    replacement  = "ca"
+  }
+  forward_to = [loki.write.monitoring.receiver]
+}
+
+// dfir (the Velociraptor server, project 22; off unless in use)
+loki.source.api "dfir" {
+  http {
+    listen_address = "0.0.0.0"
+    listen_port    = 3211
+  }
+  use_incoming_timestamp = true
+  forward_to             = [loki.relabel.dfir.receiver]
+}
+
+loki.relabel "dfir" {
+  rule {
+    target_label = "host"
+    replacement  = "dfir"
+  }
+  forward_to = [loki.write.monitoring.receiver]
+}

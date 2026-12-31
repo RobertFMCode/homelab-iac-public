@@ -1,0 +1,21 @@
+# yaml-language-server: $schema=https://goauthentik.io/blueprints/schema.json
+# Open WebUI's own sign-in client was made by hand in the admin UI and allowed seven
+# grant types, password, implicit, client_credentials and device_code among them
+# (lab-read THREAT_MODEL.md, open risks). Sign-in needs only the code flow.
+#
+# This blueprint changes that one field on the existing provider and nothing else:
+# for an object that already exists, Authentik applies only the attrs listed. If
+# the provider were ever missing, the apply fails rather than creating a half-made
+# one (authorization and invalidation flows are required). refresh_token is kept,
+# as on the other providers, though Open WebUI has none outstanding.
+version: 1
+metadata:
+  name: Open WebUI sign-in grant types
+  labels:
+    blueprints.goauthentik.io/instantiate: "true"
+entries:
+  - model: authentik_providers_oauth2.oauth2provider
+    identifiers:
+      name: Provider for Open WebUI
+    attrs:
+      grant_types: [authorization_code, refresh_token]

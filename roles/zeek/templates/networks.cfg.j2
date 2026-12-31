@@ -1,0 +1,4 @@
+# {{ ansible_managed }}
+{% for n in zeek_networks %}
+{{ n.net }}	{{ n.name }}
+{% endfor %}

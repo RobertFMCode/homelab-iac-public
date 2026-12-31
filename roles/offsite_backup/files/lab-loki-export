@@ -1,0 +1,17 @@
+#!/bin/sh
+# lab-loki-export OUT: one tar of every Loki chunk and index file written since
+# the last run (threat 8). Chunks never change once written, so the nightly tars
+# together hold all of Loki's data: restoring is untarring them in date order into
+# the volume's chunks folder. The first run takes only the last day.
+set -eu
+src=/var/lib/docker/volumes/monitoring_loki/_data/chunks
+mark=/var/lib/offsite-backup/loki.mark
+[ -f "$mark" ] || touch -d '1 day ago' "$mark"
+next=$(mktemp /var/lib/offsite-backup/loki.next.XXXXXX)
+list=$(mktemp)
+trap 'rm -f "$next" "$list"' EXIT
+cd "$src"
+find . -type f -newer "$mark" ! -newer "$next" > "$list"
+[ -s "$list" ]
+tar cf "$1" -T "$list"
+mv "$next" "$mark"

@@ -1,0 +1,64 @@
+name: security
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "17 10 * * 1"   # Mondays: new vulnerabilities in images that haven't changed
+permissions:
+  contents: read
+env:
+  # renovate: datasource=docker
+  TRIVY_IMAGE: aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
+  # renovate: datasource=docker
+  SEMGREP_IMAGE: semgrep/semgrep:1.190.0@sha256:7addb2e70ff1a67e571b3b5ace219c6148b3cb0ba533008a6e1cf5d6ef164402
+jobs:
+  # Fail on new findings in what this repo writes. Accepted ones are listed, with a
+  # reason, in .trivyignore and .checkov.yaml.
+  code:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Trivy misconfiguration scan (high and critical)
+        uses: docker://aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
+        with:
+          args: config --severity HIGH,CRITICAL --exit-code 1 --ignorefile .trivyignore .
+      - name: Checkov (Dockerfile, GitHub Actions, Ansible)
+        uses: docker://bridgecrew/checkov:3.4.15@sha256:acd111fb24e3d81856817aa2fbd113f39f0d40fcc895fb7670e5421731a053bc
+        with:
+          args: -d . --config-file .checkov.yaml --compact --quiet
+      - name: Semgrep (workflows, Dockerfile, compose, shell, secrets)
+        # Its image expects the code at /src, so it runs with docker run.
+        run: >-
+          docker run --rm -v "$PWD:/src" "$SEMGREP_IMAGE"
+          semgrep scan --error --metrics off
+          --config p/github-actions --config p/secrets --config p/dockerfile
+          --config p/docker-compose --config r/bash
+  # Report only: these are upstream images, fixed by Renovate's update pull requests.
+  images:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Trivy vulnerability scan of every pinned image (high and critical, fix available)
+        run: |
+          {
+            # Images set through a variable (the signed Caddy image) are scanned by their own workflow.
+            grep -hoE '^\s*image:\s*\S+' roles/compose_stack/files/*/docker-compose.yml roles/*/files/docker-compose.yml | awk '{print $2}' | grep -v '\$'
+            grep -hoE '^FROM\s+\S+' roles/compose_stack/files/*/Dockerfile | awk '{print $2}'
+          } | sort -u > images.txt
+          echo "## Image vulnerabilities (high and critical, fix available)" >> "$GITHUB_STEP_SUMMARY"
+          echo '| Image | Critical | High |' >> "$GITHUB_STEP_SUMMARY"
+          echo '|---|---|---|' >> "$GITHUB_STEP_SUMMARY"
+          mkdir -p reports
+          while read -r img; do
+            out="reports/$(echo "${img%@*}" | tr '/:' '__').json"
+            docker run --rm -v "$PWD/reports:/reports" "$TRIVY_IMAGE" image --quiet --severity HIGH,CRITICAL \
+              --ignore-unfixed --scanners vuln --format json --output "/reports/$(basename "$out")" "$img"
+            c=$(jq '[.Results[]?.Vulnerabilities[]? | select(.Severity=="CRITICAL")] | length' "$out")
+            h=$(jq '[.Results[]?.Vulnerabilities[]? | select(.Severity=="HIGH")] | length' "$out")
+            echo "| \`${img%@*}\` | $c | $h |" >> "$GITHUB_STEP_SUMMARY"
+          done < images.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: image-vulnerabilities
+          path: reports/

@@ -1,0 +1,46 @@
+# Off-host backup: services uploads new, age-encrypted backups to S3 every night
+# around 04:15 (offsite_backup role) and records when it last finished without
+# error. No dollar signs below: Grafana expands them in provisioning files.
+apiVersion: 1
+
+groups:
+  - orgId: 1
+    name: Backups
+    folder: Health
+    interval: 5m
+    rules:
+      # 36 hours: one missed night plus slack. No data means the metric is gone
+      # (the script never ran, or node_exporter lost the file), which is as bad.
+      - uid: offsite-backup-stale
+        title: Off-host backup is overdue
+        condition: B
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            relativeTimeRange: { from: 600, to: 0 }
+            model:
+              refId: A
+              instant: true
+              expr: (time() - lab_backup_last_success_timestamp_seconds) / 3600
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: gt, params: [36] }
+        noDataState: Alerting
+        execErrState: Error
+        for: 15m
+        labels:
+          severity: high
+        annotations:
+          summary: >-
+            The off-host backup last succeeded {{ printf "%.0f" .Values.A.Value }} hours ago
+          description: >-
+            On services: systemctl status offsite-backup.service and
+            journalctl -u offsite-backup. Usually the lab CA certificate
+            (alloy-cert-renew) or AWS Roles Anywhere.
+        notification_settings:
+          receiver: ntfy homelab

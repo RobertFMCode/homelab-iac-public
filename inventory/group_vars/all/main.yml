@@ -1,0 +1,42 @@
+timezone: America/New_York
+lab_subnet: 198.18.0.0/16                 # UniFi VLANs: 198.18.10.x servers, 198.18.20.x admin, 198.18.30.x lab, 198.18.80.x AI
+lab_net: 198.19.10.0/24                  # behind OPNsense on vmbr1
+lab_domain: lab.example.com
+admin_pcs: [198.18.20.20, 198.18.20.21]
+addr:
+  pi3: 198.18.10.11
+  pi4: 198.18.30.21
+  pve: 198.18.10.12
+  monitoring: 198.18.30.22
+  services: 198.18.30.23
+  wazuh: 198.18.30.24
+  gateway: 198.18.30.1                        # UniFi gateway on the lab VLAN: the address its syslog to Wazuh comes from
+  opnsense: 198.18.60.2                  # OPNsense WAN in the Lab VLAN; its LAN is the lab_net side
+  opnsense_lan: 198.19.10.1             # gateway and DNS for lab_net
+  canary: 198.19.10.21                  # OpenCanary honeypot VM (hostname decoy01), outside the DHCP pool
+  target01: 198.19.10.30                # purple-team target: attacked on purpose, rebuilt from code
+  ai: 198.18.80.2                       # AI PC (ubuntu-server), alone on the AI VLAN (80)
+  ca: 198.18.30.25                       # lab CA (step-ca), a VM of its own (fix 8)
+  dfir: 198.18.30.26                     # Velociraptor server (project 22); VM 140, started only when needed
+
+# roles/ssh_access: the offline break-glass key (public half; the private key is
+# offline, with a passphrase). Only from the admin PCs.
+ssh_breakglass_pubkey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEXAMPLEEXAMPLEEXAMPLEEXAMPLEEXAMPLEEXAMPLEEXA lab-break-glass-example"
+
+# Who may reach the lab CA's port 9000: every host with a certificate (Alloy's for
+# Loki, monitoring's for its off-host backup, the Wazuh VM's for AWS; canary and
+# target01 arrive as OPNsense's address), and the admin PCs for SSH certificates.
+# Used by the ca VM, and by services' allowlist until the old container's volume goes.
+step_ca_clients: ["{{ addr.pi3 }}", "{{ addr.pi4 }}", "{{ addr.pve }}", "{{ addr.services }}", "{{ addr.monitoring }}",
+                  "{{ addr.wazuh }}", "{{ addr.opnsense }}", "{{ addr.ai }}", "{{ addr.dfir }}", "{{ admin_pcs[0] }}", "{{ admin_pcs[1] }}"]
+
+# Where the lab CA runs and how Ansible runs step commands beside it (fix 8): the
+# ca VM since the move (playbooks/ca-move.yml); before it, the step-ca container on
+# services. Commands run in lab_ca_workdir, so paths relative to the CA's folder
+# (config/, certs/, secrets/) work.
+lab_ca_host: ca
+lab_ca_addr: "{{ addr.ca }}"
+lab_ca_dir: /etc/step-ca
+lab_ca_workdir: /etc/step-ca
+lab_ca_exec: sudo -u step env STEPPATH=/etc/step-ca
+lab_ca_restart: systemctl restart step-ca

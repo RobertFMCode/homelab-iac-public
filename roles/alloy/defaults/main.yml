@@ -1,0 +1,22 @@
+alloy_groups: [systemd-journal, adm]
+alloy_file_jobs: []   # extra log files per host, set in host_vars
+# Loki through Caddy on services: HTTPS, and the host's client certificate (below)
+# is its identity. Caddy keeps a list of the host names allowed to push.
+alloy_loki_url: "https://loki.{{ lab_domain }}/loki/api/v1/push"
+alloy_loki_hosts_entry: false   # true where the host doesn't resolve lab names
+# Mutual TLS to Caddy: a 24-hour client certificate from the lab CA, named after
+# the host, renewed by a timer. Off where Alloy writes to Loki directly.
+alloy_client_cert: true
+# Present it to Loki. Off on monitoring, which keeps a certificate only for the
+# off-host backup (Roles Anywhere) and pushes to its own Loki without TLS.
+alloy_loki_tls: "{{ alloy_client_cert }}"
+alloy_cert_cn: "{{ inventory_hostname }}.{{ lab_domain }}"
+alloy_step_ca_url: "https://ca.{{ lab_domain }}:9000"
+alloy_step_cli_version: 0.31.1
+alloy_step_cli_sha256:
+  amd64: 9b4878dbdc3e12de457c4677d0c81237c475e408cb52acf2ff3067166dd2663e
+  arm64: 166ed969ca85108fb6a4f0829306346f8248ae13ce80b6155c63fc924e5b8af7
+alloy_deb_arch: "{{ alloy_dpkg_arch.stdout }}"   # read by the role, so it works without gathered facts
+# Longest wait between retries to Loki; retries never give up (see the template).
+# Dec 22 patch round: canary and target01 dropped batches during reboots with the defaults.
+alloy_loki_max_backoff: 1m

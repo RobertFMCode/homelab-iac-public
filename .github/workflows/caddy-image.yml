@@ -1,0 +1,79 @@
+name: caddy-image
+# The services host's Caddy image (roles/compose_stack/files/services/Dockerfile),
+# built here instead of on the host: an SBOM from Syft, a Grype gate, then, on
+# main, a push to GHCR, a keyless Cosign signature and the SBOM attached as a
+# signed attestation. services verifies both before it runs the image
+# (roles/compose_stack, compose_stack_verify_images). Pull requests build and scan
+# only. The new digest goes in inventory/host_vars/services.yml by hand.
+# This public copy builds and scans only: PUBLISH_IMAGE is not set here.
+on:
+  push:
+    branches: [main]
+    paths:
+      - roles/compose_stack/files/services/Dockerfile
+      - .github/workflows/caddy-image.yml
+  pull_request:
+    paths:
+      - roles/compose_stack/files/services/Dockerfile
+      - .github/workflows/caddy-image.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  IMAGE: ghcr.io/robertfmcode/lab-caddy
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write   # push to GHCR (main only)
+      id-token: write   # keyless signing with GitHub's identity (main only)
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Build
+        # The source label links the package to this repo, which lets this
+        # workflow's token publish it.
+        run: >-
+          docker build -t "$IMAGE:${GITHUB_SHA}"
+          --label "org.opencontainers.image.source=${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}"
+          roles/compose_stack/files/services
+      - name: SBOM (Syft, SPDX)
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          image: ${{ env.IMAGE }}:${{ github.sha }}
+          format: spdx-json
+          output-file: sbom.spdx.json
+          upload-artifact: true
+      - name: Grype gate (high and critical with a fix)
+        uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
+        with:
+          sbom: sbom.spdx.json
+          severity-cutoff: high
+          only-fixed: true
+          fail-build: true
+          output-format: table
+      - name: Push
+        if: vars.PUBLISH_IMAGE == 'true' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push "$IMAGE:${GITHUB_SHA}"
+          digest=$(docker inspect --format '{{index .RepoDigests 0}}' "$IMAGE:${GITHUB_SHA}")
+          echo "REF=$digest" >> "$GITHUB_ENV"
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        if: vars.PUBLISH_IMAGE == 'true' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+      - name: Sign the image and attest its SBOM (keyless)
+        if: vars.PUBLISH_IMAGE == 'true' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        run: |
+          cosign sign --yes "$REF"
+          cosign attest --yes --type spdxjson --predicate sbom.spdx.json "$REF"
+          {
+            echo "### Signed image"
+            echo
+            echo "Put this in inventory/host_vars/services.yml as services_caddy_image:"
+            echo
+            echo "\`$REF\`"
+          } >> "$GITHUB_STEP_SUMMARY"

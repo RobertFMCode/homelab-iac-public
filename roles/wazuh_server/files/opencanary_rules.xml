@@ -1,0 +1,21 @@
+<!-- Rules the lab writes carry the group "lab", which the Wazuh dashboards use.
+     Keep descriptions free of addresses and host names: the share-safe dashboards
+     list rule.description. The source and agent stay in the alert's data fields,
+     and custom-ntfy.py adds them to notifications. -->
+<!-- OpenCanary honeypot (decoy01). Anything that touches it is suspicious, so every
+     event except OpenCanary's own status messages (log types 1001-1009) is level 12. -->
+<group name="opencanary,honeypot,lab,">
+  <rule id="100200" level="12">
+    <decoded_as>json</decoded_as>
+    <field name="local_time_adjusted">\.+</field>
+    <field name="logtype">^\d+$</field>
+    <description>Honeypot: connection to port $(dst_port)</description>
+    <group>attack,</group>
+  </rule>
+
+  <rule id="100201" level="3">
+    <if_sid>100200</if_sid>
+    <field name="logtype">^100\d$</field>
+    <description>Honeypot: OpenCanary status message</description>
+  </rule>
+</group>

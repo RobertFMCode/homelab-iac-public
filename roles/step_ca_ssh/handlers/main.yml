@@ -1,0 +1,6 @@
+---
+- name: Restart step-ca
+  ansible.builtin.command:
+    chdir: "{{ lab_ca_workdir }}"
+    cmd: "{{ lab_ca_restart }}"
+  changed_when: true

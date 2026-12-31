@@ -1,0 +1,88 @@
+# Health alerts: a host running out of memory, and a host that stops sending logs.
+# Both go to the "ntfy homelab" contact point defined in ssh.yml. No dollar signs
+# below: Grafana expands them in provisioning files.
+apiVersion: 1
+
+groups:
+  - orgId: 1
+    name: Host health
+    folder: Health
+    interval: 1m
+    rules:
+      # The Pi 4 runs Suricata and Zeek in 4 GB, so it is the one most likely to run
+      # short; the rule covers every host. Lowest in a week: 25% (pve), 33% (pi4).
+      - uid: host-low-memory
+        title: Low memory on a lab host
+        condition: B
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            relativeTimeRange: { from: 600, to: 0 }
+            model:
+              refId: A
+              instant: true
+              expr: 100 * node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: lt, params: [10] }
+        noDataState: OK
+        execErrState: Error
+        for: 10m
+        labels:
+          severity: high
+        annotations:
+          summary: >-
+            {{ .Labels.host }}: only {{ printf "%.0f" .Values.A.Value }}% of memory available for 10 minutes
+          description: >-
+            Check the biggest processes with top on {{ .Labels.host }}. On the Pi 4,
+            Suricata and Zeek are the usual suspects.
+        notification_settings:
+          receiver: ntfy homelab
+
+      # Every host sends something at least every 20 minutes (longest gap in a day
+      # was 20), so an hour of silence means Alloy or the host is down, or someone
+      # stopped the logging. absent_over_time returns a series only for a host with
+      # no lines, carrying its host label. The list matches the Alloy hosts (target01
+      # was missing until Dec 22; it logs at least 5 lines every 20 minutes).
+      # ubuntu-server (the AI PC) is left out on purpose: it isn't always on.
+      - uid: host-stopped-logging
+        title: A host stopped sending logs
+        condition: B
+        data:
+          - refId: A
+            datasourceUid: loki
+            relativeTimeRange: { from: 3600, to: 0 }
+            model:
+              refId: A
+              queryType: instant
+              instant: true
+              # One absent_over_time per host, joined with "or", so it stays on one line.
+              # yamllint disable-line rule:line-length
+              expr: 'absent_over_time({host="dns01"}[1h]) or absent_over_time({host="sensor01"}[1h]) or absent_over_time({host="pve"}[1h]) or absent_over_time({host="monitoring"}[1h]) or absent_over_time({host="services"}[1h]) or absent_over_time({host="wazuh"}[1h]) or absent_over_time({host="decoy01"}[1h]) or absent_over_time({host="target01"}[1h]) or absent_over_time({host="ca"}[1h])'
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: gt, params: [0] }
+        # No result means every host is logging.
+        noDataState: OK
+        execErrState: Error
+        for: 0s
+        labels:
+          severity: high
+        annotations:
+          summary: >-
+            {{ .Labels.host }} has sent no logs to Loki for an hour
+          description: >-
+            Check that Alloy is running on {{ .Labels.host }} (systemctl status alloy)
+            and that the host is up. Silence can also mean someone turned logging off.
+        notification_settings:
+          receiver: ntfy homelab

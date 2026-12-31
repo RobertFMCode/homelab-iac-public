@@ -1,0 +1,34 @@
+tailscale_routes: ["{{ lab_subnet }}"]  # the tailnet's route into the lab
+pve_oidc_enabled: true
+pve_oidc_admins: [akadmin]              # Authentik users allowed in as Administrator; root@pam stays as the fallback
+# pve uses no lab DNS, so Alloy finds loki.{{ lab_domain }} through /etc/hosts.
+alloy_loki_hosts_entry: true
+# People sign in to Proxmox as root, so audit from login uid 0 (Ansible's runs show up too).
+auditd_min_auid: 0
+
+# roles/ssh_access: root's authorized_keys is a link into Proxmox's cluster
+# filesystem, so the role writes the file itself; Proxmox re-adds its own root
+# key at boot, so it is kept.
+ssh_access_paths:
+  root: /etc/pve/priv/authorized_keys
+ssh_access_host_keys:
+  - "{{ lookup('ansible.builtin.file', inventory_dir ~ '/../roles/ssh_access/files/pve-root.pub') }}"
+
+# Off-host backups (offsite_backup; stack lab-backups, role lab-backup-writer-pve):
+# OPNsense's configuration, read through the QEMU guest agent and checked
+# (lab-opnsense-config, roles/proxmox_guests), and Proxmox's own /etc/pve and network
+# configuration (threat model, threat 13). Both hold keys, so both are age-encrypted.
+offsite_backup_bucket: lab-backups-333333333333
+offsite_backup_profile_arn: arn:aws:rolesanywhere:us-east-1:333333333333:profile/00000000-0000-4000-8000-000000000001
+offsite_backup_role_arn: arn:aws:iam::333333333333:role/lab-backup-writer-pve
+offsite_backup_trust_anchor_arn: arn:aws:rolesanywhere:us-east-1:333333333333:trust-anchor/00000000-0000-4000-8000-000000000002
+offsite_backup_age_recipient: age1examplepublickey
+offsite_backup_uploader: boto3
+offsite_backup_dir: /var/backups/lab-pve
+offsite_backup_time: "04:50"
+offsite_backup_cmd_jobs:
+  - { name: opnsense, ext: xml, command: '/usr/local/sbin/lab-opnsense-config "$1"' }
+  - { name: pve, ext: tgz, command: 'tar czf "$1" -C / etc/pve etc/network/interfaces' }
+offsite_backup_sources:
+  - /var/backups/lab-pve/opnsense-20*.xml
+  - /var/backups/lab-pve/pve-20*.tgz

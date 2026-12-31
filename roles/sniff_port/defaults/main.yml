@@ -1,0 +1,4 @@
+sniff_interface: eth0
+# The USB 3 Ethernet adapter that carries the management address once eth0 only
+# receives the switch's mirror copy. UniFi reserves 198.18.30.21 for its MAC.
+mgmt_interface: eth1

@@ -1,0 +1,73 @@
+---
+# pve resolves through Tailscale (100.100.100.100), which doesn't know the lab
+# names in Pi-hole, so pin Authentik's name to the services address.
+- name: Resolve Authentik's name on pve
+  ansible.builtin.lineinfile:
+    path: /etc/hosts
+    regexp: '\sauth\.{{ lab_domain | regex_escape }}$'
+    line: "{{ addr.services }} auth.{{ lab_domain }}"
+
+- name: Read the existing realm
+  ansible.builtin.command: pvesh get /access/domains/{{ pve_oidc_realm }} --output-format json
+  register: pve_oidc_current
+  failed_when: false
+  changed_when: false
+  check_mode: false
+  no_log: true
+
+- name: Work out what the realm should be
+  ansible.builtin.set_fact:
+    pve_oidc_exists: "{{ pve_oidc_current.rc == 0 }}"
+    pve_oidc_want:
+      issuer-url: "{{ pve_oidc_issuer }}"
+      client-id: "{{ pve_oidc_client_id }}"
+      client-key: "{{ pve_oidc_client_secret }}"
+      username-claim: username
+      scopes: openid email profile
+      autocreate: "0"
+      comment: Authentik single sign-on
+  no_log: true
+
+# Fields missing from the current realm count as empty, so any difference shows.
+- name: Compare it with the realm on pve
+  ansible.builtin.set_fact:
+    pve_oidc_drift: >-
+      {{ (pve_oidc_want.keys() | map('extract',
+            dict(pve_oidc_want.keys() | zip([''] * (pve_oidc_want | length)))
+            | combine(pve_oidc_current.stdout | from_json if pve_oidc_exists else {}))
+          | map('string') | list)
+         != (pve_oidc_want.values() | map('string') | list) }}
+  no_log: true
+
+- name: Create or update the Authentik realm
+  ansible.builtin.command:
+    argv: >-
+      {{ ['pveum', 'realm', 'modify' if pve_oidc_exists else 'add', pve_oidc_realm]
+         + ([] if pve_oidc_exists else ['--type', 'openid'])
+         + (pve_oidc_want.keys() | map('regex_replace', '^', '--') | zip(pve_oidc_want.values()) | flatten) }}
+  when: not pve_oidc_exists or pve_oidc_drift | bool
+  changed_when: true
+  no_log: true
+
+- name: Read the users and permissions
+  ansible.builtin.command: pvesh get {{ item }} --output-format json
+  loop: [/access/users, /access/acl]
+  register: pve_access
+  changed_when: false
+  check_mode: false
+
+- name: Add the Authentik users
+  ansible.builtin.command: pveum user add {{ item }}@{{ pve_oidc_realm }} --comment "Signs in through Authentik"
+  loop: "{{ pve_oidc_admins }}"
+  when: (item ~ '@' ~ pve_oidc_realm) not in (pve_access.results[0].stdout | from_json | map(attribute='userid'))
+  changed_when: true
+
+- name: Give them the Administrator role
+  ansible.builtin.command: pveum acl modify / --users {{ item }}@{{ pve_oidc_realm }} --roles Administrator
+  loop: "{{ pve_oidc_admins }}"
+  when: >-
+    pve_access.results[1].stdout | from_json
+    | selectattr('ugid', 'equalto', item ~ '@' ~ pve_oidc_realm)
+    | selectattr('path', 'equalto', '/') | selectattr('roleid', 'equalto', 'Administrator')
+    | list | length == 0
+  changed_when: true

@@ -1,0 +1,1 @@
+tailscale_routes: ["{{ lab_subnet }}"]

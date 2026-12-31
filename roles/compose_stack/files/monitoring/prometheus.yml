@@ -1,0 +1,20 @@
+# node_exporter on every lab host, on the UniFi addresses in inventory/group_vars/all/main.yml.
+# The admin laptop is left out because the Servers network can't reach Trusted.
+global:
+  scrape_interval: 30s
+scrape_configs:
+  - job_name: node
+    # One entry per host so each series carries a host label: alerts then name the
+    # host instead of an address.
+    static_configs:
+      - { targets: ["198.18.10.12:9100"], labels: { host: pve } }
+      - { targets: ["198.18.10.11:9100"], labels: { host: pi3 } }
+      - { targets: ["198.18.30.21:9100"], labels: { host: pi4 } }
+      - { targets: ["198.18.30.22:9100"], labels: { host: monitoring } }
+      - { targets: ["198.18.30.23:9100"], labels: { host: services } }
+      - { targets: ["198.18.30.24:9100"], labels: { host: wazuh } }
+      - { targets: ["198.18.30.25:9100"], labels: { host: ca } }
+      # The Velociraptor VM is off unless in use; nothing alerts on a missing target.
+      - { targets: ["198.18.30.26:9100"], labels: { host: dfir } }
+      # The AI PC is not always on; no alert fires on a missing target.
+      - { targets: ["198.18.80.2:9100"], labels: { host: ubuntu-server } }

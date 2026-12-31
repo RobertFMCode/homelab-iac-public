@@ -1,0 +1,18 @@
+---
+- name: Load audit rules
+  ansible.builtin.command: augenrules --load
+  changed_when: true
+
+# On the Wazuh server the manager reads audit.log itself: test its config first, so a
+# bad file stops the play instead of the manager.
+- name: Test the Wazuh manager configuration
+  ansible.builtin.command: /var/ossec/bin/wazuh-analysisd -t
+  changed_when: false
+  when: auditd_wazuh_service == 'wazuh-manager'
+  listen: Restart Wazuh
+
+- name: Restart the Wazuh service
+  ansible.builtin.systemd_service:
+    name: "{{ auditd_wazuh_service }}"
+    state: restarted
+  listen: Restart Wazuh

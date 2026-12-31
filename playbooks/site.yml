@@ -1,0 +1,163 @@
+---
+- name: Pre-flight
+  ansible.builtin.import_playbook: preflight.yml
+
+- name: Proxmox server
+  hosts: proxmox_hosts
+  tags: [proxmox]
+  roles:
+    - proxmox_host
+    - tailscale   # subnet router for the lab, from the server VLAN
+
+- name: Proxmox guests
+  hosts: proxmox_hosts
+  tags: [guests]
+  roles: [proxmox_guests]
+
+- name: Baseline hardening
+  hosts: pis:proxmox_vms:ai_hosts
+  become: true
+  tags: [base]
+  roles: [base]
+
+- name: DNS on the Pi 3 B+
+  hosts: dns_servers
+  become: true
+  tags: [dns]
+  roles: [unbound, pihole, log2ram]
+
+- name: Network sensor on the Pi 4
+  hosts: sensors
+  become: true
+  tags: [sensor]
+  gather_facts: false   # gathered below with tag always, so --tags <role> works
+  pre_tasks:
+    - name: Gather facts
+      ansible.builtin.setup:
+      tags: [always]
+  roles:
+    - { role: sniff_port, tags: [sniff_port] }
+    - { role: suricata, tags: [suricata] }
+    - { role: zeek, tags: [zeek] }
+    - { role: tailscale, tags: [tailscale] }
+    - { role: crowdsec, tags: [crowdsec] }
+
+- name: Honeypot on the lab bridge
+  hosts: honeypots
+  become: true
+  tags: [canary]
+  roles: [opencanary]
+
+- name: Wazuh server additions
+  hosts: wazuh
+  become: true
+  tags: [wazuh_server]
+  roles:
+    - wazuh_server
+    - { role: wazuh_dashboards, tags: [wazuh_dashboards] }
+
+- name: AI assistant tools (lab-read)
+  hosts: ai_hosts
+  become: true
+  tags: [lab_read]
+  roles: [lab_read]
+
+- name: Ollama, pinned (checks only; installs and pulls nothing)
+  hosts: ai_hosts
+  become: true
+  tags: [ollama]
+  roles: [ollama]
+
+- name: Docker stacks
+  hosts: docker_hosts
+  become: true   # the AI PC logs in as aiadmin; the containers as root already
+  tags: [docker]
+  roles: [docker, compose_stack]
+
+- name: Authentik (single sign-on), with a nightly database backup
+  hosts: services
+  become: true
+  tags: [authentik]
+  roles: [authentik]
+
+- name: Off-host backups to S3, encrypted
+  hosts: services:monitoring:ca:pve:wazuh
+  become: true
+  tags: [offsite_backup]
+  roles: [offsite_backup]
+
+- name: A heartbeat checked from outside the house (fix 11)
+  hosts: monitoring
+  become: true
+  tags: [heartbeat]
+  roles: [heartbeat]
+
+- name: The lab CA on its own VM (fix 8)
+  hosts: lab_ca
+  become: true
+  tags: [step_ca]
+  roles: [step_ca]
+
+- name: Velociraptor server, on its own VM (project 22)
+  hosts: dfir_servers
+  become: true
+  tags: [velociraptor]
+  roles: [velociraptor]
+
+- name: Velociraptor agents, on the lab bridge only
+  hosts: dfir_clients
+  become: true
+  tags: [velociraptor]
+  roles: [velociraptor]
+
+- name: SSH user certificates in the lab CA
+  hosts: services:lab_ca   # whichever is lab_ca_host
+  become: true
+  tags: [step_ca_ssh, ssh_ca]
+  roles:
+    - role: step_ca_ssh
+      when: inventory_hostname == lab_ca_host
+
+- name: Hosts accept SSH user certificates from the lab CA
+  hosts: pis:proxmox_hosts:proxmox_vms:ai_hosts
+  become: true
+  tags: [ssh_ca]
+  roles: [ssh_ca]
+
+# Roll out one host at a time (-l), keeping a session open: certificate, break-glass
+# key and old key refused, checked on each before the next.
+- name: No static SSH keys, only the offline break-glass key
+  hosts: pis:proxmox_hosts:proxmox_vms:ai_hosts
+  become: true
+  tags: [ssh_access]
+  roles: [ssh_access]
+
+- name: Metrics, logs and SIEM agents
+  hosts: pis:proxmox_hosts:proxmox_vms:ai_hosts
+  become: true
+  tags: [observe]
+  roles:
+    - role: node_exporter
+      tags: [node_exporter]
+    - role: alloy
+      tags: [alloy]
+    - role: wazuh_agent
+      when: inventory_hostname != 'wazuh'
+
+- name: Process and file auditing
+  hosts: audited
+  become: true
+  tags: [auditd]
+  roles: [auditd]
+
+- name: Nightly network baseline
+  hosts: monitoring
+  become: true
+  tags: [netscan]
+  roles: [netscan]
+
+- name: Uptime Kuma monitors
+  hosts: monitoring
+  become: true
+  tags: [kuma]
+  roles: [uptime_kuma]

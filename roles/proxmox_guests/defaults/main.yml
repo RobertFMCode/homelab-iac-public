@@ -1,0 +1,52 @@
+pve_node: pve
+pve_storage: local-lvm
+pve_template_id: 9000
+pve_ct_arch: amd64
+pve_guest_vlan: 30
+pve_guest_gw: 198.18.30.1
+pve_lxc_guests:
+  - { id: 160, name: monitoring, ip: "{{ addr.monitoring }}", cores: 2, memory: 3072, disk: 32 }
+  - { id: 161, name: services, ip: "{{ addr.services }}", cores: 2, memory: 4096, disk: 32 }
+pve_vm_guests:
+  - { id: 110, name: wazuh, ip: "{{ addr.wazuh }}", cores: 4, memory: 6144, disk: 60G }
+  # The lab CA alone (fix 8): its keys sign every SSH and client certificate. Small,
+  # since pve has about 3 GB free; step-ca itself needs under 100 MB.
+  - { id: 130, name: ca, ip: "{{ addr.ca }}", cores: 1, memory: 768, disk: 10G }
+  # Velociraptor server (project 22): it can run commands as root on every agent, so it
+  # is alone on its VM and off unless an investigation needs it (onboot false).
+  - { id: 140, name: dfir, ip: "{{ addr.dfir }}", cores: 1, memory: 1024, disk: 16G, onboot: false }
+  # Honeypot on the lab bridge behind OPNsense; a plausible name, since the hostname shows
+  - id: 120
+    name: decoy01
+    ip: "{{ addr.canary }}"
+    cores: 1
+    memory: 1024
+    disk: 12G
+    bridge: vmbr1
+    gw: "{{ addr.opnsense_lan }}"
+    dns: "{{ addr.opnsense_lan }}"   # OPNsense blocks Pi-hole from the lab
+  # Purple-team target: Atomic Red Team tests run here on purpose. Disposable: holds no
+  # data and nothing trusts it; destroy and rerun the guests and observe tags to reset it.
+  - id: 121
+    name: target01
+    ip: "{{ addr.target01 }}"
+    cores: 1
+    memory: 1536
+    disk: 16G
+    bridge: vmbr1
+    gw: "{{ addr.opnsense_lan }}"
+    dns: "{{ addr.opnsense_lan }}"
+
+# OPNsense: WAN in the UniFi Lab VLAN, LAN on the empty vmbr1 bridge. Installed by
+# hand from the DVD image in the Proxmox console; this only builds the VM.
+pve_opnsense:
+  id: 100
+  name: opnsense
+  version: "26.7"
+  wan_vlan: 60
+  cores: 2
+  memory: 2048                # for the installer; 1024 is enough afterwards
+  disk: 16
+pve_opnsense_mirror: https://pkg.opnsense.org/releases/mirror
+# The authorized_keys new guests start with (see tasks: the break-glass key once set).
+pve_guest_keys_file: "{{ '/root/lab-guest-keys.pub' if ssh_breakglass_pubkey | default('') | length > 0 else '/root/.ssh/authorized_keys' }}"

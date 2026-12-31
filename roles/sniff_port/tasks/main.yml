@@ -1,0 +1,48 @@
+---
+- name: Give the management adapter a DHCP connection
+  community.general.nmcli:
+    conn_name: mgmt
+    ifname: "{{ mgmt_interface }}"
+    type: ethernet
+    method4: auto
+    method6: disabled
+    autoconnect: true
+    state: present
+
+- name: Refuse to run if Ansible is connected through the sniffing port
+  ansible.builtin.assert:
+    that: ansible_facts[sniff_interface].ipv4.address | default('') != ansible_host
+    fail_msg: "{{ ansible_host }} is on {{ sniff_interface }}. Move the reservation to the USB adapter first."
+
+- name: Find wired profiles that aren't tied to one port
+  # Netplan's eth0 profile has "match: {}", so it fits any Ethernet port and
+  # could take the management adapter at boot. Each port gets its own profile
+  # below instead.
+  ansible.builtin.shell: |
+    set -o pipefail
+    nmcli -g UUID,TYPE connection show | while IFS=: read -r u t; do
+      [ "$t" = 802-3-ethernet ] || continue
+      bound=$(nmcli -g connection.interface-name,802-3-ethernet.mac-address connection show "$u" | tr -d '\n')
+      [ -z "$bound" ] && echo "$u"
+    done || true
+  args:
+    executable: /bin/bash
+  register: sniff_unbound
+  changed_when: false
+  check_mode: false   # only reads, so dry runs see the profiles too
+
+- name: Delete them
+  ansible.builtin.command: nmcli connection delete {{ item }}
+  loop: "{{ sniff_unbound.stdout_lines }}"
+  changed_when: true
+
+- name: Give the sniffing port a profile with no addresses
+  community.general.nmcli:
+    conn_name: sniff
+    ifname: "{{ sniff_interface }}"
+    type: ethernet
+    method4: disabled
+    method6: disabled
+    autoconnect: true
+    state: present
+  notify: Bring the sniffing port up

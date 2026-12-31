@@ -1,0 +1,98 @@
+<!-- UniFi Network (UniFi gateway) activity logs, sent as CEF over syslog:
+     "<host> CEF:0|Ubiquiti|UniFi Network|<version>|<event id>|<name>|<severity>|key=value ..."
+     Values contain spaces and aren't quoted, so each sibling decoder below pulls one or
+     two fields with PCRE2, reading up to the next " UNIFI" key or the end. A sibling
+     that doesn't match simply adds nothing. -->
+<!-- Wazuh's pre-decoder reads "CEF" as the program name, leaving "0|Ubiquiti|...". -->
+<decoder name="unifi">
+  <program_name>^CEF$</program_name>
+  <prematch type="pcre2">^0\|Ubiquiti\|UniFi Network\|</prematch>
+</decoder>
+
+<decoder name="unifi-fields">
+  <parent>unifi</parent>
+  <regex type="pcre2" offset="after_parent">^[^|]*\|(\d+)\|([^|]*)\|(\d+)\|</regex>
+  <order>unifi.event_id, unifi.event_name, unifi.severity</order>
+</decoder>
+
+<decoder name="unifi-fields">
+  <parent>unifi</parent>
+  <regex type="pcre2">UNIFIcategory=(\S+)</regex>
+  <order>unifi.category</order>
+</decoder>
+
+<!-- Blocked traffic: client address, ports, protocol, zones and the policy. -->
+<decoder name="unifi-fields">
+  <parent>unifi</parent>
+  <regex type="pcre2">UNIFIsrcClientIp=(\S+)</regex>
+  <order>srcip</order>
+</decoder>
+
+<decoder name="unifi-fields">
+  <parent>unifi</parent>
+  <regex type="pcre2">UNIFIdst(?:Device|Client)Ip=(\S+)</regex>
+  <order>dstip</order>
+</decoder>
+
+<decoder name="unifi-fields">
+  <parent>unifi</parent>
+  <regex type="pcre2">\bproto=(\S+) spt=(\d+) dpt=(\d+) act=(\S+)</regex>
+  <order>protocol, srcport, dstport, action</order>
+</decoder>
+
+<decoder name="unifi-fields">
+  <parent>unifi</parent>
+  <regex type="pcre2">UNIFIsrcZone=(\S+) UNIFIdstZone=(\S+)</regex>
+  <order>unifi.src_zone, unifi.dst_zone</order>
+</decoder>
+
+<decoder name="unifi-fields">
+  <parent>unifi</parent>
+  <regex type="pcre2">UNIFIpolicyName=(.+?) UNIFI</regex>
+  <order>unifi.policy</order>
+</decoder>
+
+<decoder name="unifi-fields">
+  <parent>unifi</parent>
+  <regex type="pcre2">UNIFIsrcClientHostname=(\S+)</regex>
+  <order>unifi.src_host</order>
+</decoder>
+
+<decoder name="unifi-fields">
+  <parent>unifi</parent>
+  <regex type="pcre2">UNIFIrisk=(\S+)</regex>
+  <order>unifi.risk</order>
+</decoder>
+
+<!-- IDS/IPS detections (event 200) carry plain CEF src= and dst= rather than the
+     client fields; audit events carry src= too, after the admin's name. -->
+<decoder name="unifi-fields">
+  <parent>unifi</parent>
+  <regex type="pcre2">(?:^|\s)src=(\S+)</regex>
+  <order>srcip</order>
+</decoder>
+
+<decoder name="unifi-fields">
+  <parent>unifi</parent>
+  <regex type="pcre2">(?:^|\s)dst=(\S+)</regex>
+  <order>dstip</order>
+</decoder>
+
+<!-- Audit events: who, from where, and what they changed. -->
+<decoder name="unifi-fields">
+  <parent>unifi</parent>
+  <regex type="pcre2">UNIFIadmin=(.+?) src=</regex>
+  <order>unifi.admin</order>
+</decoder>
+
+<decoder name="unifi-fields">
+  <parent>unifi</parent>
+  <regex type="pcre2">UNIFIsettingsSection=(.+?) UNIFIsettingsEntry=(.+?) UNIFI</regex>
+  <order>unifi.settings_section, unifi.settings_entry</order>
+</decoder>
+
+<decoder name="unifi-fields">
+  <parent>unifi</parent>
+  <regex type="pcre2">\bmsg=(.+)$</regex>
+  <order>unifi.msg</order>
+</decoder>

@@ -1,0 +1,29 @@
+---
+# The Pis run the full Raspberry Pi OS image. These parts serve no purpose on a DNS
+# server or a network sensor, and carried most of their CVEs in Wazuh on Dec 22
+# (Pillow 41 with 6 critical, ImageMagick 4 x 29, CUPS 3 x 17). Simulated on both:
+# apt removes nothing Pi-hole, Unbound, Suricata, Zeek, Wazuh, Alloy or SSH needs.
+# rpi-connect (Raspberry Pi's remote access) was installed but never signed in.
+# The desktop itself (labwc, X, VLC, PipeWire) stays for now; GStreamer stays too,
+# since removing it takes the desktop metapackage (rpd-wayland-core) and, with
+# autoremove, labwc and the panel.
+base_remove_packages:
+  - cups
+  - cups-browsed
+  - cups-client
+  - cups-common
+  - cups-daemon
+  - cups-filters
+  - hplip
+  - printer-driver-escpr
+  - printer-driver-hpcups
+  - printer-driver-postscript-hp
+  - imagemagick-7-common
+  - libmagickcore-7.q16-10
+  - libmagickcore-7.q16-10-extra
+  - libmagickwand-7.q16-10
+  - python3-pil
+  - python3-picamera2
+  - python3-sense-hat
+  - sense-hat
+  - rpi-connect

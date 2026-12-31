@@ -1,0 +1,31 @@
+# The names the encrypted vault.yml holds. Copy to vault.yml, fill in, then:
+#   ansible-vault encrypt inventory/group_vars/all/vault.yml
+vault_authentik_pg_pass: changeme
+vault_authentik_secret_key: changeme
+vault_grafana_oauth_client_secret: changeme
+vault_lab_read_tunnel_key: changeme
+vault_loki_password_hash_reader: changeme
+vault_loki_password_reader: changeme
+vault_ntfy_phone_password_hash: changeme
+vault_ntfy_publisher_password_hash: changeme
+vault_ntfy_token_grafana: changeme
+vault_ntfy_token_kuma: changeme
+vault_ntfy_token_netscan: changeme
+vault_ntfy_token_triage: changeme
+vault_ntfy_token_wazuh: changeme
+vault_open_webui_oidc_client_secret: changeme
+vault_pi3_become_password: changeme
+vault_pi4_become_password: changeme
+vault_pihole_password: changeme
+vault_pve_oidc_client_secret: changeme
+vault_step_ca_password: changeme
+vault_step_oidc_client_secret: changeme
+vault_tailscale_authkey: changeme
+vault_tailscale_oauth_client_id: changeme
+vault_tailscale_oauth_client_secret: changeme
+vault_ubuntu_server_become_password: changeme
+vault_velociraptor_oidc_client_secret: changeme
+vault_wazuh_admin_password: changeme
+vault_wazuh_enrollment_password: changeme
+vault_wazuh_labread_password: changeme
+vault_wazuh_purple_password: changeme

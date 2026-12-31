@@ -1,0 +1,191 @@
+---
+# One host: snapshot (Proxmox guests), full upgrade, reboot if needed, purge old
+# kernels, then health checks. Included by playbooks/patch.yml.
+
+- name: Note failed units before
+  ansible.builtin.command: systemctl list-units --state=failed --plain --no-legend  # noqa: command-instead-of-module
+  register: patch_failed_before
+  changed_when: false
+
+- name: Snapshot the guest on Proxmox
+  when: proxmox_guest is defined
+  delegate_to: pve
+  vars:
+    patch_snapshot: "pre-patch-{{ now(utc=false, fmt='%Y%m%d') }}"
+  block:
+    - name: Look for today's snapshot
+      ansible.builtin.command: "{{ proxmox_guest.type }} listsnapshot {{ proxmox_guest.id }}"
+      register: patch_snapshots
+      changed_when: false
+
+    - name: Take a snapshot
+      ansible.builtin.command: "{{ proxmox_guest.type }} snapshot {{ proxmox_guest.id }} {{ patch_snapshot }} --description 'Before the patch round'"
+      when: patch_snapshot not in patch_snapshots.stdout
+      changed_when: true
+
+# Wazuh's indexer upgrade guide: stop moving shards and flush before the upgrade.
+- name: Prepare the Wazuh indexer
+  when: inventory_hostname == 'wazuh'
+  ansible.builtin.uri:
+    url: "https://127.0.0.1:9200/{{ item.path }}"
+    method: "{{ item.method }}"
+    url_username: admin
+    url_password: "{{ vault_wazuh_admin_password }}"
+    force_basic_auth: true
+    ca_path: /etc/wazuh-indexer/certs/root-ca.pem
+    body_format: json
+    body: "{{ item.body | default(omit) }}"
+  loop:
+    - { path: _cluster/settings, method: PUT, body: { persistent: { cluster.routing.allocation.enable: primaries } } }
+    - { path: _flush, method: POST }
+  loop_control:
+    label: "{{ item.method }} {{ item.path }}"
+
+- name: Upgrade every package
+  ansible.builtin.apt:
+    update_cache: true
+    upgrade: dist          # keeps changed config files (force-confold)
+  register: patch_upgrade
+
+- name: Remove packages this host doesn't need
+  ansible.builtin.include_role:
+    name: base
+    tasks_from: remove_packages
+
+- name: Check whether a reboot is needed
+  ansible.builtin.stat:
+    path: /var/run/reboot-required
+  register: patch_reboot_required
+
+- name: Reboot
+  ansible.builtin.reboot:
+    reboot_timeout: 900
+    post_reboot_delay: 20
+  when: patch_reboot_required.stat.exists
+
+- name: Purge old kernels and leftovers
+  ansible.builtin.apt:
+    autoremove: true
+    purge: true
+
+# Ubuntu's autoremove keeps one spare kernel, so the old one (and its CVEs in Wazuh)
+# stays. Purge every versioned kernel package but the running one, and only when the
+# running kernel is the newest installed (so never before the reboot onto it).
+- name: Purge older Ubuntu kernels
+  when: ansible_facts.distribution == 'Ubuntu'
+  ansible.builtin.shell: |
+    set -o pipefail
+    run=$(uname -r | sed 's/-generic$//')
+    newest=$(dpkg-query -W -f '${Package} ${Status}\n' 'linux-image-[0-9]*-generic' \
+      | awk '/ installed$/{print $1}' | sed -E 's/linux-image-(.*)-generic/\1/' | sort -V | tail -1)
+    if [ "$run" != "$newest" ]; then echo "running $run, newest $newest: not purging"; exit 0; fi
+    old=$(dpkg-query -W -f '${Package} ${Status}\n' 'linux-*' | awk '/ installed$/{print $1}' \
+      | grep -E -- '-[0-9]+\.[0-9]+\.[0-9]+-[0-9]+' | grep -v -- "-$run" || true)
+    [ -z "$old" ] && exit 0
+    # shellcheck disable=SC2086
+    DEBIAN_FRONTEND=noninteractive apt-get -y purge $old >/dev/null
+    echo "purged:" $old
+  args:
+    executable: /bin/bash
+  register: patch_kernel_purge
+  changed_when: "'purged:' in patch_kernel_purge.stdout"
+
+- name: Let the indexer move shards again
+  when: inventory_hostname == 'wazuh'
+  ansible.builtin.uri:
+    url: https://127.0.0.1:9200/_cluster/settings
+    method: PUT
+    url_username: admin
+    url_password: "{{ vault_wazuh_admin_password }}"
+    force_basic_auth: true
+    ca_path: /etc/wazuh-indexer/certs/root-ca.pem
+    body_format: json
+    body: { persistent: { cluster.routing.allocation.enable: null } }
+  register: patch_alloc
+  until: patch_alloc.status == 200
+  retries: 30
+  delay: 10
+
+# ---- health ----
+
+- name: Wait for the Wazuh services and a green or yellow cluster
+  when: inventory_hostname == 'wazuh'
+  ansible.builtin.uri:
+    url: https://127.0.0.1:9200/_cluster/health
+    url_username: admin
+    url_password: "{{ vault_wazuh_admin_password }}"
+    force_basic_auth: true
+    ca_path: /etc/wazuh-indexer/certs/root-ca.pem
+  register: patch_cluster
+  until: patch_cluster.status == 200 and patch_cluster.json.status in ['green', 'yellow']
+  retries: 40
+  delay: 15
+
+- name: Check the Wazuh services are running
+  when: inventory_hostname == 'wazuh'
+  ansible.builtin.command: systemctl is-active wazuh-manager wazuh-indexer wazuh-dashboard filebeat  # noqa: command-instead-of-module
+  changed_when: false
+
+- name: Wait for the Wazuh manager to be reachable (phase E restarts it)
+  ansible.builtin.wait_for:
+    host: "{{ hostvars['wazuh'].ansible_host }}"
+    port: 22
+    timeout: 900
+  delegate_to: localhost
+  become: false
+
+# The manager lists itself as "Name: wazuh (server), ... Active/Local".
+- name: Wait for this host's agent to be connected
+  ansible.builtin.command: /var/ossec/bin/agent_control -l
+  delegate_to: wazuh
+  register: patch_agent
+  until: >-
+    patch_agent.stdout_lines | select('search', 'Name: ' ~ inventory_hostname ~ '[ ,]')
+    | select('search', ', Active') | list | length == 1
+  retries: 30
+  delay: 10
+  changed_when: false
+
+- name: Wait for every container to be running and healthy
+  when: inventory_hostname in groups['docker_hosts']
+  ansible.builtin.shell: |
+    set -o pipefail
+    docker ps -a --format '{{ '{{' }}.Names{{ '}}' }} {{ '{{' }}.Status{{ '}}' }}' | grep -vE ' Up .*(\(healthy\)|[0-9a-z]$)' || true
+  args:
+    executable: /bin/bash
+  register: patch_containers
+  until: patch_containers.stdout == ''
+  retries: 30
+  delay: 10
+  changed_when: false
+
+- name: Check DNS answers
+  when: inventory_hostname in groups['dns_servers']
+  ansible.builtin.command: dig +short +time=3 @127.0.0.1 debian.org A
+  register: patch_dns
+  until: patch_dns.stdout | length > 0
+  retries: 12
+  delay: 10
+  changed_when: false
+
+- name: Check no new failed units
+  ansible.builtin.command: systemctl list-units --state=failed --plain --no-legend  # noqa: command-instead-of-module
+  register: patch_failed_after
+  until: >-
+    patch_failed_after.stdout_lines | map('split') | map('first')
+    | difference(patch_failed_before.stdout_lines | map('split') | map('first')) | length == 0
+  retries: 12
+  delay: 10
+  changed_when: false
+
+- name: Read the running kernel
+  ansible.builtin.command: uname -r
+  register: patch_kernel
+  changed_when: false
+
+- name: Report
+  ansible.builtin.debug:
+    msg: >-
+      {{ inventory_hostname }}: upgrade {{ 'changed' if patch_upgrade is changed else 'nothing to do' }},
+      {{ 'rebooted' if patch_reboot_required.stat.exists else 'no reboot needed' }},
+      running kernel {{ patch_kernel.stdout }}.

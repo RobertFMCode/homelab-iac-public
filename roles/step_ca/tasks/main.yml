@@ -1,0 +1,55 @@
+---
+- name: Download step-ca, checked against its published checksum, version {{ step_ca_version }}
+  ansible.builtin.get_url:
+    url: "https://github.com/smallstep/certificates/releases/download/v{{ step_ca_version }}/step-ca_{{ step_ca_version }}-1_amd64.deb"
+    dest: /var/cache/apt/archives/step-ca_{{ step_ca_version }}-1_amd64.deb
+    checksum: "sha256:{{ step_ca_sha256 }}"
+    mode: "0644"
+
+- name: Download the step CLI, checked against its published checksum, version {{ step_cli_version }}
+  ansible.builtin.get_url:
+    url: "https://github.com/smallstep/cli/releases/download/v{{ step_cli_version }}/step-cli_{{ step_cli_version }}-1_amd64.deb"
+    dest: /var/cache/apt/archives/step-cli_{{ step_cli_version }}-1_amd64.deb
+    checksum: "sha256:{{ step_cli_sha256 }}"
+    mode: "0644"
+
+- name: Install step-ca and the step CLI
+  ansible.builtin.apt:
+    deb: "{{ item }}"
+  loop:
+    - /var/cache/apt/archives/step-ca_{{ step_ca_version }}-1_amd64.deb
+    - /var/cache/apt/archives/step-cli_{{ step_cli_version }}-1_amd64.deb
+
+- name: The step user, which runs the CA
+  ansible.builtin.user:
+    name: step
+    system: true
+    shell: /usr/sbin/nologin
+    home: "{{ step_ca_home }}"
+    create_home: false
+    password: "!"
+
+# Only step reads the CA's files; root reads them anyway, so nobody else should be
+# able to sign in here (ssh_access: certificates and the break-glass key only).
+- name: The CA's folders, step's alone
+  ansible.builtin.file:
+    path: "{{ step_ca_home }}/{{ item }}"
+    state: directory
+    owner: step
+    group: step
+    mode: "0700"
+  loop: ["", config, certs, secrets, db]
+
+- name: The step-ca service
+  ansible.builtin.template:
+    src: step-ca.service.j2
+    dest: /etc/systemd/system/step-ca.service
+    mode: "0644"
+  notify: Restart step-ca
+
+- name: Run the CA once its files are in place
+  ansible.builtin.systemd_service:
+    name: step-ca
+    daemon_reload: true
+    enabled: "{{ step_ca_enabled | bool }}"
+    state: "{{ 'started' if step_ca_enabled | bool else 'stopped' }}"

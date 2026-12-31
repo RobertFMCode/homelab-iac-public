@@ -1,0 +1,19 @@
+---
+# Ollama on the AI PC: what is expected to be there. This role installs nothing and
+# pulls nothing; it fails the deploy when the binary or a model differs from its pin.
+# How to update on purpose: roles/ollama/README.md.
+ollama_version: 0.40.26
+ollama_binary: /usr/local/bin/ollama
+ollama_binary_sha256: e9bad463f7d2416b99f744ed01e32062593644e643b0387077eeef7c8729cb5c
+ollama_models_dir: /usr/share/ollama/.ollama/models
+# Each model's manifest lists its layers (weights, projector, template, parameters,
+# licence) by sha256, so pinning the manifest pins them all.
+ollama_models:
+  - name: qwen3.8:27b
+    manifest: registry.ollama.ai/library/qwen3.8/27b
+    manifest_sha256: db6dd4b77689a1a9fc7a776078d2b7d63e87e5b99c863da6fbc8c77c52bfb2eb
+  - name: gemma4:31b
+    manifest: registry.ollama.ai/library/gemma4/31b
+    manifest_sha256: f705ac99562497f8b7a269d3c8762c66601be160aad7106b9d2a220060738663
+# true re-hashes every blob (36 GB, a few minutes): -e ollama_verify_blobs=true
+ollama_verify_blobs: false

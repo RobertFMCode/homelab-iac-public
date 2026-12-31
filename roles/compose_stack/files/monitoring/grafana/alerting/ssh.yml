@@ -1,0 +1,70 @@
+# Alert rules from the detection-as-code repo (Sigma, converted to LogQL with
+# sigma convert -t loki -p pipelines/lab.yml rules/). Each rule names its own
+# contact point, so Grafana's default notification policy stays untouched.
+# Grafana expands environment variables written with a dollar sign in provisioning
+# files, so the templates use .Labels and .Values; the only dollar sign is the ntfy
+# token, which comes from the container's environment.
+apiVersion: 1
+
+contactPoints:
+  - orgId: 1
+    name: ntfy homelab
+    receivers:
+      - uid: ntfy-homelab
+        type: webhook
+        settings:
+          # ntfy's built-in Grafana template turns the title and message below
+          # into the push; priority 4 (high) like the Wazuh alerts.
+          url: http://ntfy/homelab?template=grafana&priority=high&tags=rotating_light
+          httpMethod: POST
+          authorization_scheme: Bearer
+          authorization_credentials: $NTFY_TOKEN
+          title: >-
+            {{ if eq .Status "firing" }}{{ .CommonLabels.alertname }}{{ else }}Over: {{ .CommonLabels.alertname }}{{ end }}
+          message: |-
+            {{ range .Alerts }}{{ if eq .Status "resolved" }}Ended. Last count: {{ end }}{{ .Annotations.summary }}
+            {{ end }}
+
+groups:
+  - orgId: 1
+    name: SSH
+    folder: Detections
+    interval: 1m
+    rules:
+      # detection-as-code: rules/linux/ssh_failed_signin_burst.yml
+      - uid: ssh-failed-signin-burst
+        title: Burst of failed SSH sign-ins
+        condition: B
+        data:
+          - refId: A
+            datasourceUid: loki
+            relativeTimeRange: { from: 600, to: 0 }
+            model:
+              refId: A
+              queryType: instant
+              instant: true
+              # Verbatim from sigma convert, so it stays on one line.
+              # yamllint disable-line rule:line-length
+              expr: 'sum by (src_ip) (count_over_time({unit=`ssh.service`} | regexp `(?P<src_ip>\d+\.\d+\.\d+\.\d+)(?:\]:| port )` |~ `(?i)Connection\ closed\ by\ authenticating\ user|Disconnected\ from\ authenticating\ user|Connection\ closed\ by\ invalid\ user|Disconnected\ from\ invalid\ user|Too\ many\ authentication\ failures|penalty:\ failed\ authentication` [10m])) >= 5'
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: gt, params: [0] }
+        # The query only returns addresses at 5 or more, so no data is normal.
+        noDataState: OK
+        execErrState: Error
+        for: 0s
+        labels:
+          severity: medium
+        annotations:
+          summary: >-
+            {{ .Labels.src_ip }}: {{ .Values.A.Value }} failed or refused SSH sign-ins in 10 minutes
+          description: >-
+            Sigma rule ssh_failed_signin_burst in detection-as-code. Find the lines in
+            Grafana Explore with {unit="ssh.service"} |= "{{ .Labels.src_ip }}".
+        notification_settings:
+          receiver: ntfy homelab

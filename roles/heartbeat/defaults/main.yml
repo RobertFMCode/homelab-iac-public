@@ -1,0 +1,16 @@
+---
+# A heartbeat to CloudWatch, checked from outside the house (fix 11;
+# terraform/stacks/lab/heartbeat.tf). Every heartbeat_interval, while every URL in heartbeat_checks
+# answers, one data point goes to heartbeat_namespace through IAM Roles Anywhere
+# with this host's lab CA certificate (the one the alloy role keeps renewed). No
+# key is stored. The AWS CLI and aws_signing_helper come from the offsite_backup role.
+heartbeat_profile_arn: ""
+heartbeat_role_arn: ""
+heartbeat_trust_anchor_arn: ""
+heartbeat_namespace: Lab/Heartbeat
+heartbeat_host: "{{ inventory_hostname }}"   # the alarm's Host dimension
+heartbeat_checks: []
+heartbeat_interval: 5min
+heartbeat_dir: /etc/lab-heartbeat
+heartbeat_cert: /etc/alloy/client.crt
+heartbeat_key: /etc/alloy/client.key

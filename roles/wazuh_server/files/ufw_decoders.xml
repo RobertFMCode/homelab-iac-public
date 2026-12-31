@@ -1,0 +1,10 @@
+<!-- ufw's kernel log lines ("[UFW BLOCK] IN=eth0 ... SRC=... DST=... PROTO=TCP SPT=... DPT=22")
+     arrive with program_name kernel. Wazuh's own ufw decoder expects the kernel's uptime stamp
+     ("[126140.629122] [UFW BLOCK]"), which lines read from the systemd journal lack.
+     One regex, since ICMP lines carry no ports. -->
+<decoder name="ufw-journal">
+  <parent>kernel</parent>
+  <prematch type="pcre2">^\[UFW \w+\] </prematch>
+  <regex type="pcre2">^\[UFW (\w+)\] .*? SRC=(\S+) DST=(\S+) .*? PROTO=(\S+)(?: SPT=(\d+) DPT=(\d+))?</regex>
+  <order>action,srcip,dstip,protocol,srcport,dstport</order>
+</decoder>

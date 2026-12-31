@@ -1,0 +1,9 @@
+server:
+    tls-cert-bundle: /etc/ssl/certs/ca-certificates.crt
+
+forward-zone:
+    name: "."
+    forward-tls-upstream: yes
+{% for a in unbound_tls_upstreams %}
+    forward-addr: {{ a }}
+{% endfor %}

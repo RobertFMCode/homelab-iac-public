@@ -1,0 +1,22 @@
+stack_dir: "/opt/{{ inventory_hostname }}"
+compose_env: {}
+# Host users a container runs as: looked up first, so compose_env can carry their
+# ids, e.g. "{{ ansible_facts.getent_passwd.labread[1] }}" for the uid.
+compose_users: []
+# Published ports only some addresses may reach, e.g. a service that relies on
+# Caddy and Authentik for its login. Docker's published ports bypass UFW, so these
+# rules go in Docker's DOCKER-USER chain. Each entry: { port: 3001, allow: [198.18.30.23] };
+# an empty allow list blocks the port from everywhere but the host itself.
+compose_port_allowlist: []
+# Services to restart when any of the stack's files change, for ones that read
+# their config only at start (e.g. Grafana's provisioning).
+compose_restart_on_change: []
+# Images that must carry a valid Cosign signature, and an SBOM attestation, from
+# one CI workflow before the stack may start (threat model project 9). Each entry:
+# { ref: "ghcr.io/…@sha256:…", identity: "<workflow URL>@refs/heads/main" }. The
+# same ref goes in the compose file through compose_env, so what runs is what
+# was checked.
+compose_verify_images: []
+compose_verify_issuer: https://token.actions.githubusercontent.com
+# renovate: datasource=github-releases depName=sigstore/cosign
+compose_cosign_version: v3.1.7

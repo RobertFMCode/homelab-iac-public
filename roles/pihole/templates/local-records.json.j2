@@ -1,0 +1,1 @@
+{{ pihole_local_records | map(attribute='ip') | zip(pihole_local_records | map(attribute='name')) | map('join', ' ') | list | to_json }}

@@ -1,0 +1,12 @@
+---
+# The lab CA (fix 8): step-ca from smallstep's own package, run by systemd as the
+# step user. The same version as the container it replaces on services, so its
+# database (badgerv2) moves over as it is.
+step_ca_version: 0.31.0
+step_ca_sha256: 21287ff89ce087fe59134e87e0b5514a126697bead5aa1f057441e1e4348030c   # step-ca_0.31.0-1_amd64.deb, checksums.txt of the release
+step_cli_version: 0.31.1
+step_cli_sha256: 9b4878dbdc3e12de457c4677d0c81237c475e408cb52acf2ff3067166dd2663e   # amd64, as roles/alloy
+step_ca_home: /etc/step-ca
+# The CA's files (config, certificates, keys, database) are copied in by the move
+# (part 2). Until then the service is installed but left stopped.
+step_ca_enabled: false

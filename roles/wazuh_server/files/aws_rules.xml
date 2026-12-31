@@ -1,0 +1,170 @@
+<!--
+  Lab rules for CloudTrail events (100530-100549).
+
+  Wazuh's own rule 80202 only alerts on the ~350 event names in its built-in list; every
+  other event matches the level-0 rule 80200 and disappears. The first AWS purple-team
+  round lost trail deletion, event-selector changes, flow-log removal and secret reads
+  that way. 100530 logs every other change, and the rules below call out the ones that
+  matter, whether or not they're on Wazuh's list.
+
+  Write events reach the detection rules through 80202 (listed) or 100530 (not listed).
+  Reads are never on the list, so those rules sit directly under 80200.
+-->
+<group name="lab,aws,">
+
+  <rule id="100530" level="3">
+    <if_sid>80200</if_sid>
+    <field name="aws.source">cloudtrail</field>
+    <field name="aws.readOnly">^false$</field>
+    <options>no_full_log</options>
+    <description>AWS change: $(aws.eventSource) $(aws.eventName)</description>
+  </rule>
+
+  <!-- Covering tracks in the logging itself -->
+  <rule id="100531" level="12">
+    <if_sid>80202,100530</if_sid>
+    <field name="aws.eventName" type="pcre2">^(StopLogging|DeleteTrail|UpdateTrail|PutEventSelectors|PutInsightSelectors)$</field>
+    <options>no_full_log</options>
+    <description>CloudTrail logging changed: $(aws.eventName) by $(aws.userIdentity.arn)</description>
+    <mitre><id>T1562.008</id></mitre>
+  </rule>
+
+  <rule id="100532" level="10">
+    <if_sid>80202,100530</if_sid>
+    <field name="aws.eventName" type="pcre2">^(DeleteFlowLogs|DeleteLogGroup|DeleteLogStream)$</field>
+    <options>no_full_log</options>
+    <description>AWS logging removed: $(aws.eventName) by $(aws.userIdentity.arn)</description>
+    <mitre><id>T1562.008</id></mitre>
+  </rule>
+
+  <rule id="100533" level="8">
+    <if_sid>80202,100530</if_sid>
+    <field name="aws.eventName">^PutBucketLifecycle$</field>
+    <options>no_full_log</options>
+    <description>S3 lifecycle rule set on $(aws.requestParameters.bucketName): objects may expire</description>
+    <mitre><id>T1562.008</id></mitre>
+  </rule>
+
+  <!-- Persistence and privilege -->
+  <rule id="100534" level="8">
+    <if_sid>80202,100530</if_sid>
+    <field name="aws.eventName">^CreateUser$</field>
+    <options>no_full_log</options>
+    <description>IAM user $(aws.requestParameters.userName) created by $(aws.userIdentity.arn)</description>
+    <mitre><id>T1136.003</id></mitre>
+  </rule>
+
+  <rule id="100535" level="12">
+    <if_sid>80202,100530</if_sid>
+    <field name="aws.eventName" type="pcre2">^Attach(User|Role|Group)Policy$</field>
+    <field name="aws.requestParameters.policyArn">/AdministratorAccess$</field>
+    <options>no_full_log</options>
+    <description>AdministratorAccess attached by $(aws.userIdentity.arn): $(aws.eventName)</description>
+    <mitre><id>T1098</id></mitre>
+  </rule>
+
+  <rule id="100536" level="10">
+    <if_sid>80202,100530</if_sid>
+    <field name="aws.eventName" type="pcre2">^(CreateLoginProfile|UpdateLoginProfile|CreateAccessKey)$</field>
+    <options>no_full_log</options>
+    <description>IAM credentials added for $(aws.requestParameters.userName): $(aws.eventName)</description>
+    <mitre><id>T1098.001</id></mitre>
+  </rule>
+
+  <rule id="100537" level="10">
+    <if_sid>80202,100530</if_sid>
+    <field name="aws.eventName">^UpdateAssumeRolePolicy$</field>
+    <options>no_full_log</options>
+    <description>Role trust policy changed: $(aws.requestParameters.roleName)</description>
+    <mitre><id>T1098.003</id></mitre>
+  </rule>
+
+  <!-- Exposure -->
+  <rule id="100538" level="10">
+    <if_sid>80202,100530</if_sid>
+    <field name="aws.eventName">^AuthorizeSecurityGroupIngress$</field>
+    <!-- IPv4 in either API form (cidrIp, ipRanges) or IPv6 anywhere (ipv6Ranges) -->
+    <match type="pcre2">0\.0\.0\.0/0|"::/0"</match>
+    <options>no_full_log</options>
+    <description>Security group $(aws.requestParameters.groupId) opened to the internet</description>
+    <mitre><id>T1562.007</id></mitre>
+  </rule>
+
+  <rule id="100539" level="8">
+    <if_sid>80202,100530</if_sid>
+    <field name="aws.eventName">^PutBucketPolicy$</field>
+    <options>no_full_log</options>
+    <description>Bucket policy changed on $(aws.requestParameters.bucketName)</description>
+    <mitre><id>T1537</id></mitre>
+  </rule>
+
+  <!-- Secrets: one read is routine, a burst is someone harvesting -->
+  <rule id="100540" level="3">
+    <if_sid>80200</if_sid>
+    <field name="aws.eventName" type="pcre2">^(GetSecretValue|BatchGetSecretValue|GetParameter|GetParameters|GetParametersByPath)$</field>
+    <options>no_full_log</options>
+    <description>Secret read: $(aws.eventName) by $(aws.userIdentity.arn)</description>
+  </rule>
+
+  <rule id="100541" level="10" frequency="5" timeframe="300">
+    <if_matched_sid>100540</if_matched_sid>
+    <same_field>aws.userIdentity.arn</same_field>
+    <options>no_full_log</options>
+    <description>Burst of secret reads by $(aws.userIdentity.arn)</description>
+    <mitre><id>T1555.006</id></mitre>
+  </rule>
+
+  <!-- Console sign-ins. People sign in through SSO and the account has no IAM users,
+       so any IAM-user console sign-in, successful or refused, is someone else's. Wazuh's
+       80253 matches every ConsoleLogin and 80254 the failures. -->
+  <rule id="100542" level="10">
+    <if_sid>80253,80254</if_sid>
+    <field name="aws.userIdentity.type">^IAMUser$</field>
+    <options>no_full_log</options>
+    <description>Console sign-in by IAM user $(aws.userIdentity.userName): $(aws.responseElements.ConsoleLogin), MFA $(aws.additionalEventData.MFAUsed)</description>
+    <mitre><id>T1078.004</id></mitre>
+  </rule>
+
+  <rule id="100543" level="12">
+    <if_sid>100542</if_sid>
+    <field name="aws.responseElements.ConsoleLogin">^Success$</field>
+    <field name="aws.additionalEventData.MFAUsed">^No$</field>
+    <options>no_full_log</options>
+    <description>IAM user $(aws.userIdentity.userName) signed in to the console without MFA</description>
+    <mitre><id>T1078.004</id></mitre>
+  </rule>
+
+  <!-- Exposure fixed by the auto-fix Lambda (terraform/stacks/lab/autofix.tf). Its own
+       call reaches CloudTrail, so the alert shows what was undone, minutes later. -->
+  <rule id="100544" level="10">
+    <if_sid>80202,100530</if_sid>
+    <field name="aws.userIdentity.sessionContext.sessionIssuer.userName">^lab-autofix$</field>
+    <!-- only its fixes: the role's other writes, such as its own log streams, are not news -->
+    <field name="aws.eventName" type="pcre2">^(RevokeSecurityGroupIngress|PutBucketPublicAccessBlock)$</field>
+    <options>no_full_log</options>
+    <description>Auto-fix undid a risky change: $(aws.eventName) $(aws.requestParameters.groupId)$(aws.requestParameters.bucketName)</description>
+    <mitre><id>T1562.007</id></mitre>
+  </rule>
+
+  <!-- Any key left out of a Put counts as false, so a Put is suspect unless it sets all
+       four to true (100546, which also quiets the auto-fix's own full restore). -->
+  <rule id="100545" level="10">
+    <if_sid>80202,100530</if_sid>
+    <field name="aws.eventName" type="pcre2">^(Put|Delete)BucketPublicAccessBlock$</field>
+    <options>no_full_log</options>
+    <description>Block Public Access removed or weakened on bucket $(aws.requestParameters.bucketName)</description>
+    <mitre><id>T1530</id></mitre>
+  </rule>
+
+  <rule id="100546" level="3">
+    <if_sid>100545</if_sid>
+    <field name="aws.eventName">^PutBucketPublicAccessBlock$</field>
+    <field name="aws.requestParameters.PublicAccessBlockConfiguration.BlockPublicAcls">^true$</field>
+    <field name="aws.requestParameters.PublicAccessBlockConfiguration.IgnorePublicAcls">^true$</field>
+    <field name="aws.requestParameters.PublicAccessBlockConfiguration.BlockPublicPolicy">^true$</field>
+    <field name="aws.requestParameters.PublicAccessBlockConfiguration.RestrictPublicBuckets">^true$</field>
+    <options>no_full_log</options>
+    <description>Block Public Access set in full on bucket $(aws.requestParameters.bucketName)</description>
+  </rule>
+
+</group>

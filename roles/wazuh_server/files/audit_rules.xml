@@ -1,0 +1,140 @@
+<!-- Lab rules for the audit keys set by roles/auditd. The purple-team rounds in
+     detection-as-code/purple test each one. Records only exist for signed-in users
+     (auid >= 1000), so these don't fire for services or package updates.
+     Each key rule also requires a SYSCALL record: loading the rules writes a
+     CONFIG_CHANGE record with the same key, which isn't activity (false alarms
+     Dec 26, when the laptop's rules loaded). -->
+<group name="lab,audit,">
+
+  <!-- Commands: the base for the command rules below. Level 3, so they are searchable. -->
+  <rule id="100500" level="3">
+    <if_sid>80700</if_sid>
+    <field name="audit.type">^SYSCALL$</field>
+    <field name="audit.key">^lab_root_cmd$</field>
+    <description>Command run as root: $(audit.exe) $(audit.execve.a1) $(audit.execve.a2)</description>
+    <group>audit_command,</group>
+  </rule>
+
+  <rule id="100501" level="3">
+    <if_sid>80700</if_sid>
+    <field name="audit.type">^SYSCALL$</field>
+    <field name="audit.key">^lab_user_cmd$</field>
+    <description>Command run: $(audit.exe) $(audit.execve.a1) $(audit.execve.a2)</description>
+    <group>audit_command,</group>
+  </rule>
+
+  <!-- ufw is a Python script, so the kernel runs it as python3 /usr/sbin/ufw disable, and
+       Wazuh's 92600 ("Executed python script", level 0) claims it before 100500 does. -->
+  <rule id="100502" level="10">
+    <if_sid>100500,100501,92600</if_sid>
+    <field name="audit.execve.a1">/ufw$</field>
+    <field name="audit.execve.a2">^disable$|^reset$</field>
+    <description>Host firewall turned off: ufw $(audit.execve.a2)</description>
+    <mitre><id>T1562.004</id></mitre>
+  </rule>
+
+  <rule id="100503" level="10">
+    <if_sid>100500,100501</if_sid>
+    <field name="audit.execve.a0">iptables$|nft$</field>
+    <field name="audit.execve.a1">^-F$|^--flush$|^flush$|^-X$</field>
+    <description>Firewall rules flushed: $(audit.execve.a0) $(audit.execve.a1)</description>
+    <mitre><id>T1562.004</id></mitre>
+  </rule>
+
+  <!-- Tuned Dec 21 (about 530 a day): ufw flushes its own chains each time it reloads,
+       and probes with ufw-caps-test chains when it starts. A flush with no chain, or of
+       a built-in chain, still alerts through 100503. ufw disable and reset: 100502. -->
+  <rule id="100517" level="0">
+    <if_sid>100503</if_sid>
+    <field name="audit.execve.a2" type="pcre2">^ufw6?-</field>
+    <description>ufw rebuilding its own chains: $(audit.execve.a0) $(audit.execve.a1) $(audit.execve.a2)</description>
+  </rule>
+
+  <!-- Tuned Dec 21: the LXC containers share pve's kernel, so every Docker container
+       started in monitoring or services adds a veth interface that 80710 reports from pve.
+       Real NICs, bridges and VM tap interfaces still alert. -->
+  <rule id="100518" level="0">
+    <if_sid>80710</if_sid>
+    <field name="audit.dev" type="pcre2">^veth</field>
+    <description>Container veth interface in promiscuous mode: $(audit.dev)</description>
+  </rule>
+
+  <rule id="100504" level="10">
+    <if_sid>100500,100501</if_sid>
+    <field name="audit.execve.a0">systemctl$</field>
+    <field name="audit.execve.a1">^stop$|^disable$|^mask$|^kill$</field>
+    <field name="audit.execve.a2">journald|auditd|wazuh|alloy|rsyslog|ufw|falco|suricata|crowdsec</field>
+    <description>Logging or security service stopped: systemctl $(audit.execve.a1) $(audit.execve.a2)</description>
+    <mitre><id>T1562.001</id></mitre>
+  </rule>
+
+  <rule id="100505" level="5">
+    <if_sid>100501</if_sid>
+    <field name="audit.execve.a0">curl$|wget$</field>
+    <description>Download tool run: $(audit.execve.a0) $(audit.execve.a1) $(audit.execve.a2)</description>
+    <mitre><id>T1105</id></mitre>
+  </rule>
+
+  <!-- Credential files. sshd and systemd (starting the user session) check them at sign-in, and user-management tools open them as part of their job. -->
+  <rule id="100510" level="10">
+    <if_sid>80700</if_sid>
+    <field name="audit.type">^SYSCALL$</field>
+    <field name="audit.key">^lab_shadow_read$</field>
+    <field name="audit.exe" negate="yes">/sshd$|/sshd-session$|/systemd-executor$|unix_chkpwd$|/sudo$|/su$|/passwd$|/chage$|/chpasswd$|/useradd$|/usermod$|/userdel$|/groupadd$|/groupdel$|/gpasswd$</field>
+    <description>Password hashes read by $(audit.exe)</description>
+    <mitre><id>T1003.008</id></mitre>
+  </rule>
+
+  <!-- Persistence and privilege -->
+  <rule id="100511" level="10">
+    <if_sid>80700</if_sid>
+    <field name="audit.type">^SYSCALL$</field>
+    <field name="audit.key">^lab_sudoers$</field>
+    <description>sudoers changed by $(audit.exe)</description>
+    <mitre><id>T1548.003</id></mitre>
+  </rule>
+
+  <rule id="100512" level="8">
+    <if_sid>80700</if_sid>
+    <field name="audit.type">^SYSCALL$</field>
+    <field name="audit.key">^lab_cron$</field>
+    <description>Cron job written by $(audit.exe): $(audit.file.name)</description>
+    <mitre><id>T1053.003</id></mitre>
+  </rule>
+
+  <rule id="100513" level="8">
+    <if_sid>80700</if_sid>
+    <field name="audit.type">^SYSCALL$</field>
+    <field name="audit.key">^lab_systemd$</field>
+    <description>systemd unit written by $(audit.exe): $(audit.file.name)</description>
+    <mitre><id>T1543.002</id></mitre>
+  </rule>
+
+  <rule id="100514" level="8">
+    <if_sid>80700</if_sid>
+    <field name="audit.type">^SYSCALL$</field>
+    <field name="audit.key">^lab_ssh_keys$</field>
+    <description>SSH keys changed by $(audit.exe): $(audit.file.name)</description>
+    <mitre><id>T1098.004</id></mitre>
+  </rule>
+
+  <!-- Covering tracks -->
+  <rule id="100515" level="10">
+    <if_sid>80700</if_sid>
+    <field name="audit.type">^SYSCALL$</field>
+    <field name="audit.key">^lab_log_tamper$</field>
+    <!-- Package managers and sign-in records write here as the signed-in user. -->
+    <field name="audit.file.name" negate="yes" type="pcre2">^/var/log/apt/|^/var/log/dpkg\.log|^/var/log/alternatives\.log$|^/var/log/unattended-upgrades/|^/var/log/(wtmp|btmp|lastlog|faillog)$</field>
+    <description>Log file written by a signed-in user with $(audit.exe): $(audit.file.name)</description>
+    <mitre><id>T1070.002</id></mitre>
+  </rule>
+
+  <rule id="100516" level="8">
+    <if_sid>80700</if_sid>
+    <field name="audit.type">^SYSCALL$</field>
+    <field name="audit.key">^lab_delete$</field>
+    <match>_history</match>
+    <description>Shell history deleted by $(audit.exe)</description>
+    <mitre><id>T1070.003</id></mitre>
+  </rule>
+</group>

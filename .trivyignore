@@ -1,0 +1,15 @@
+# Trivy misconfiguration findings accepted for this repo, each with its reason.
+
+# CloudTrail and its S3 bucket use SSE-S3, not a customer managed KMS key: a KMS key
+# costs a monthly fee and the logs are also copied into Wazuh. Revisit if more than
+# the lab ends up in the account.
+AWS-0015
+AWS-0132
+
+# The heartbeat's SNS topic (terraform/stacks/lab) isn't KMS-encrypted: CloudWatch alarms
+# can't publish to a topic under the AWS-managed SNS key, a customer managed key costs a
+# monthly fee, and the messages carry only an alarm's name and state.
+AWS-0095
+
+# Caddy runs as root in its container, as the official image does, to bind 80 and 443.
+DS-0002

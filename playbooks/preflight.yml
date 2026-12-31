@@ -1,0 +1,38 @@
+---
+# Every lab host signs in by certificate only (roles/ssh_access), and certificates
+# last 16 hours. Fail at once with what to do, rather than on the first host.
+# hosts: all with run_once, not localhost: a run limited with -l leaves localhost
+# out, which skipped this check on every host-by-host run until Dec 27. It runs
+# once, on the controller, for whatever the limit is.
+- name: Pre-flight, an SSH certificate that hasn't expired
+  hosts: all
+  strategy: linear   # run_once below relies on it
+  gather_facts: false
+  tags: [always]
+  vars:
+    preflight_cert: "{{ lookup('ansible.builtin.env', 'HOME') }}/.ssh/homelab_ed25519-cert.pub"
+    preflight_margin_min: 30
+  tasks:
+    - name: Read the certificate
+      ansible.builtin.command: ssh-keygen -L -f {{ preflight_cert }}
+      delegate_to: localhost
+      run_once: true   # noqa: run-once[task] (strategy is linear)
+      register: preflight_cert_info
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: It is valid for at least half an hour more
+      delegate_to: localhost
+      run_once: true   # noqa: run-once[task] (strategy is linear)
+      vars:
+        preflight_to: "{{ (preflight_cert_info.stdout | regex_search('Valid: from \\S+ to (\\S+)', '\\1') or ['']) | first }}"
+      ansible.builtin.assert:
+        that:
+          - preflight_cert_info.rc == 0
+          - preflight_to | length > 0
+          - (preflight_to | to_datetime('%Y-%m-%dT%H:%M:%S')).timestamp() - now().timestamp() > preflight_margin_min * 60
+        fail_msg: >-
+          No SSH certificate valid for {{ preflight_margin_min }} more minutes
+          ({{ preflight_to or 'none found' }}). Run scripts/lab-ssh-cert.sh (Authentik sign-in with MFA).
+        success_msg: "Certificate valid until {{ preflight_to }}"

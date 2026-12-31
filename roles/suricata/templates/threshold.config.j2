@@ -1,0 +1,27 @@
+# {{ ansible_managed }}
+# Suppressions: alerts from these rules are dropped for the listed addresses.
+# Each one is ordinary traffic from a known host, kept out of Wazuh and Loki.
+{% if suricata_tailscale_hosts %}
+
+# Tailscale nodes: STUN to Tailscale's relay (DERP) servers to learn their
+# public address, and UPnP/SSDP discovery to their gateway to map a port.
+# pve, sensor01 and the phone; see suricata_tailscale_hosts.
+suppress gen_id 1, sig_id 2016149, track by_src, ip [{{ suricata_tailscale_hosts | join(',') }}]
+suppress gen_id 1, sig_id 2016150, track by_dst, ip [{{ suricata_tailscale_hosts | join(',') }}]
+suppress gen_id 1, sig_id 2033078, track by_src, ip [{{ suricata_tailscale_hosts | join(',') }}]
+suppress gen_id 1, sig_id 2019102, track by_src, ip [{{ suricata_tailscale_hosts | join(',') }}]
+{% endif %}
+{% if suricata_timestamp_quirk_hosts %}
+
+# Hosts whose TCP stack sends timestamps Suricata calls stale (PAWS): the gateway
+# on its UniFi inform port 8080, about 7 per connection, every few seconds.
+suppress gen_id 1, sig_id 2210044, track by_src, ip [{{ suricata_timestamp_quirk_hosts | join(',') }}]
+{% endif %}
+{% if suricata_suppressed_everywhere %}
+
+# Dropped for every address; see suricata_suppressed_everywhere.
+{% for r in suricata_suppressed_everywhere %}
+# {{ r.why }}
+suppress gen_id 1, sig_id {{ r.sid }}
+{% endfor %}
+{% endif %}

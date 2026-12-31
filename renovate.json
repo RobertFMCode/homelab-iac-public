@@ -1,0 +1,78 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": [
+    "config:recommended",
+    "docker:pinDigests",
+    "helpers:pinGitHubActionDigests"
+  ],
+  "timezone": "America/New_York",
+  "schedule": [
+    "before 6am on monday"
+  ],
+  "labels": [
+    "dependencies"
+  ],
+  "automerge": false,
+  "packageRules": [
+    {
+      "description": "Monitoring stack: minor, patch and digest updates in one pull request",
+      "matchFileNames": [
+        "roles/compose_stack/files/monitoring/**"
+      ],
+      "matchUpdateTypes": [
+        "minor",
+        "patch",
+        "digest"
+      ],
+      "groupName": "monitoring stack"
+    },
+    {
+      "description": "Caddy's builder and base images move together",
+      "matchPackageNames": [
+        "caddy"
+      ],
+      "groupName": "caddy"
+    },
+    {
+      "description": "Scanner images in CI together",
+      "matchPackageNames": [
+        "aquasec/trivy",
+        "bridgecrew/checkov",
+        "semgrep/semgrep"
+      ],
+      "groupName": "security scanners"
+    },
+    {
+      "description": "Postgres major upgrades need a dump and restore: not offered",
+      "matchPackageNames": [
+        "postgres"
+      ],
+      "matchUpdateTypes": [
+        "major"
+      ],
+      "enabled": false
+    }
+  ],
+  "customManagers": [
+    {
+      "description": "Images in workflow env lines marked '# renovate: datasource=docker'",
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/^\\.github/workflows/.+\\.ya?ml$/"
+      ],
+      "matchStrings": [
+        "#\\s*renovate: datasource=(?<datasource>docker)\\s*\\n\\s*[A-Z_]+:\\s*(?<depName>[^:\\s]+):(?<currentValue>[^@\\s]+)@(?<currentDigest>sha256:[a-f0-9]{64})"
+      ]
+    },
+    {
+      "description": "Tool versions in role defaults marked '# renovate: datasource=github-releases depName=owner/repo'",
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/^roles/.+/defaults/main\\.ya?ml$/"
+      ],
+      "matchStrings": [
+        "#\\s*renovate: datasource=(?<datasource>github-releases) depName=(?<depName>\\S+)\\s*\\n\\s*[a-z_]+:\\s*(?<currentValue>v?[0-9][^\\s]*)"
+      ]
+    }
+  ]
+}

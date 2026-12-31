@@ -1,0 +1,4 @@
+---
+- name: Apply local DNS records
+  ansible.builtin.shell: pihole-FTL --config dns.hosts "$(cat /etc/pihole/ansible-local-records.json)"
+  changed_when: true

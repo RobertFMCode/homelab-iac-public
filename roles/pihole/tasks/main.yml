@@ -1,0 +1,45 @@
+---
+- name: Check whether Pi-hole is installed
+  ansible.builtin.stat:
+    path: /usr/local/bin/pihole
+  register: pihole_bin
+
+- name: Create the Pi-hole config folder
+  ansible.builtin.file:
+    path: /etc/pihole
+    state: directory
+    mode: "0755"
+
+- name: Pre-seed Pi-hole settings (first install only)
+  ansible.builtin.template:
+    src: pihole.toml.j2
+    dest: /etc/pihole/pihole.toml
+    mode: "0644"
+    force: false
+
+- name: Download the Pi-hole installer
+  ansible.builtin.get_url:
+    url: https://install.pi-hole.net
+    dest: /root/pihole-install.sh
+    mode: "0700"
+  when: not pihole_bin.stat.exists
+
+- name: Install Pi-hole unattended
+  ansible.builtin.command: bash /root/pihole-install.sh --unattended
+  args:
+    creates: /usr/local/bin/pihole
+
+- name: Set the web admin password
+  ansible.builtin.command: pihole setpassword "{{ vault_pihole_password }}"
+  no_log: true
+  when: not pihole_bin.stat.exists
+  changed_when: true
+
+- name: Write the local DNS records
+  ansible.builtin.template:
+    src: local-records.json.j2
+    dest: /etc/pihole/ansible-local-records.json
+    owner: pihole
+    group: pihole
+    mode: "0640"   # what pihole-FTL resets files in /etc/pihole to
+  notify: Apply local DNS records

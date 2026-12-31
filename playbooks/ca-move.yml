@@ -1,0 +1,147 @@
+---
+# Fix 8, part 2b: move the lab CA from the step-ca container on services to the ca VM.
+# One-time. The same CA moves (root, intermediate, SSH user key, database), so
+# nothing that trusts it changes. The root key stays behind: it is copied offline
+# by hand first (roles/step_ca/README.md), and it never reaches the VM.
+#
+#   ansible-playbook playbooks/ca-move.yml -e ca_root_key_saved=yes
+#
+# The files stream services -> laptop memory -> ca over SSH; nothing is written on
+# the laptop. Until the last play the container is only stopped, so going back is
+# `docker compose start step-ca` in /opt/services.
+
+- name: The root key is safe offline first
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: Refuse to start until the root key has its two offline copies
+      ansible.builtin.assert:
+        that: ca_root_key_saved | default(false) | bool
+        fail_msg: >-
+          Make the two offline copies of the root key first
+          (roles/step_ca/README.md, "Before the move"), then pass -e ca_root_key_saved=yes.
+
+- name: The ca VM is empty and stopped
+  hosts: ca
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Look for an earlier copy
+      ansible.builtin.stat:
+        path: /etc/step-ca/config/ca.json
+      register: ca_move_existing
+
+    - name: Refuse to copy over a CA that is already there
+      ansible.builtin.assert:
+        that: not ca_move_existing.stat.exists
+        fail_msg: /etc/step-ca already holds a CA; this playbook copies only into an empty one.
+
+- name: Stop the CA on services
+  hosts: services
+  become: true
+  gather_facts: false
+  vars:
+    ca_move_volume: /var/lib/docker/volumes/services_step/_data
+  tasks:
+    - name: Read the root's fingerprint while the container runs
+      ansible.builtin.command:
+        chdir: /opt/services
+        cmd: docker compose exec -T step-ca step certificate fingerprint /home/step/certs/root_ca.crt
+      register: ca_move_fp
+      changed_when: false
+      check_mode: false   # read-only
+
+    - name: Stop the container (its volume and files stay)
+      ansible.builtin.command:
+        chdir: /opt/services
+        cmd: docker compose stop step-ca
+      changed_when: true
+
+    - name: Remember the fingerprint and the source folder
+      ansible.builtin.set_fact:
+        ca_move_root_fp: "{{ ca_move_fp.stdout | trim }}"
+        ca_move_src: "{{ ca_move_volume }}"
+
+- name: Stream the files from services to ca
+  hosts: localhost
+  gather_facts: false
+  vars:
+    src: "{{ hostvars['services'] }}"
+    dst: "{{ hostvars['ca'] }}"
+    ssh: ssh -o IdentitiesOnly=yes -i ~/.ssh/homelab_ed25519 -o BatchMode=yes
+  tasks:
+    - name: Copy all but the root key and old configuration backups
+      ansible.builtin.shell:
+        cmd: >-
+          set -o pipefail &&
+          {{ ssh }} {{ src.ansible_user }}@{{ src.ansible_host }}
+          "tar -C {{ src.ca_move_src }} --exclude=./secrets/root_ca_key
+          --exclude='./config/ca.json.bak-*' -cf - ." |
+          {{ ssh }} {{ dst.ansible_user }}@{{ dst.ansible_host }}
+          "sudo tar -C /etc/step-ca --no-same-owner --no-same-permissions -xf -"
+        executable: /bin/bash
+      changed_when: true
+
+- name: Settle the files on ca and start the CA
+  hosts: ca
+  become: true
+  gather_facts: false
+  vars:
+    ca_move_root_fp: "{{ hostvars['services'].ca_move_root_fp }}"
+  tasks:
+    - name: The root key did not come along
+      ansible.builtin.stat:
+        path: /etc/step-ca/secrets/root_ca_key
+      register: ca_move_rootkey
+      failed_when: ca_move_rootkey.stat.exists
+
+    - name: Point the configuration at /etc/step-ca
+      ansible.builtin.replace:
+        path: "/etc/step-ca/config/{{ item }}"
+        regexp: '/home/step(?=/|")'
+        replace: /etc/step-ca
+      loop: [ca.json, defaults.json]
+      no_log: true   # ca.json holds the OIDC client secret
+
+    - name: Give the files to the step user, readable only by it
+      ansible.builtin.shell:
+        cmd: >-
+          chown -R step:step /etc/step-ca &&
+          find /etc/step-ca -type d -exec chmod 0700 {} + &&
+          find /etc/step-ca -type f -exec chmod 0600 {} +
+      changed_when: true
+
+    - name: The root is the same one
+      ansible.builtin.command:
+        cmd: step certificate fingerprint /etc/step-ca/certs/root_ca.crt
+      register: ca_move_fp_new
+      changed_when: false
+      failed_when: ca_move_fp_new.stdout | trim != ca_move_root_fp
+
+    - name: Start step-ca
+      ansible.builtin.systemd_service:
+        name: step-ca
+        enabled: true
+        state: started
+
+    - name: Wait until it answers with the same root
+      ansible.builtin.command:
+        cmd: >-
+          step ca health --ca-url https://localhost:9000
+          --root /etc/step-ca/certs/root_ca.crt
+      register: ca_move_health
+      retries: 10
+      delay: 3
+      until: ca_move_health.rc == 0
+      changed_when: false
+
+- name: Retire the container on services
+  hosts: services
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Remove the stopped container (the volume stays about a week, for going back)
+      ansible.builtin.command:
+        chdir: /opt/services
+        cmd: docker compose rm -f step-ca
+      changed_when: true

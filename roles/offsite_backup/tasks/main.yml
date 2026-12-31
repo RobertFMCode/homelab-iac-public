@@ -1,0 +1,274 @@
+---
+- name: Check the settings from the lab-backups stack are filled in
+  ansible.builtin.assert:
+    that:
+      - offsite_backup_bucket | length > 0
+      - offsite_backup_profile_arn | length > 0
+      - offsite_backup_role_arn | length > 0
+      - offsite_backup_trust_anchor_arn | length > 0
+      - offsite_backup_age_recipient is match('^age1[0-9a-z]{58}$')
+      - offsite_backup_sources | length > 0
+      - (offsite_backup_sqlite_jobs + offsite_backup_dir_jobs + offsite_backup_cmd_jobs) | length == 0 or offsite_backup_dir | length > 0
+    fail_msg: Apply terraform/stacks/lab and set the offsite_backup_* values in host_vars (see terraform/README.md).
+
+- name: Install the uploader, age and sqlite3
+  ansible.builtin.apt:
+    name: "{{ [offsite_backup_uploader_package[offsite_backup_uploader], 'age', 'sqlite3'] }}"
+    state: present
+    install_recommends: false
+  vars:
+    offsite_backup_uploader_package: { awscli: awscli, boto3: python3-boto3 }
+
+# Debian's python3-docutils (an awscli dependency) only recommends Pillow; installed
+# on Dec 21, it brought 46 CVEs (6 critical) that Wazuh flagged and nothing uses.
+- name: Remove the image libraries recommended packages pulled in
+  ansible.builtin.apt:
+    name: [python3-pil, libopenjp2-7, libimagequant0]
+    state: absent
+    purge: true
+
+- name: Install aws_signing_helper {{ aws_signing_helper_version }}
+  ansible.builtin.get_url:
+    url: "https://rolesanywhere.amazonaws.com/releases/{{ aws_signing_helper_version }}/X86_64/Linux/Amzn2023/aws_signing_helper"
+    dest: /usr/local/bin/aws_signing_helper
+    checksum: "sha256:{{ aws_signing_helper_sha256 }}"
+    mode: "0755"
+
+- name: Create the state folder
+  ansible.builtin.file:
+    path: "{{ offsite_backup_state_dir }}"
+    state: directory
+    mode: "0700"
+
+- name: Create the AWS config folder
+  ansible.builtin.file:
+    path: "{{ offsite_backup_aws_config | dirname }}"
+    state: directory
+    mode: "0700"
+
+- name: Give the AWS CLI a profile that gets credentials from the certificate
+  ansible.builtin.copy:
+    dest: "{{ offsite_backup_aws_config }}"
+    mode: "0600"
+    content: |
+      [profile lab-backup]
+      region = us-east-1
+      credential_process = {{ offsite_backup_credential_process | join(' ') }}
+  vars:
+    offsite_backup_credential_process:
+      - /usr/local/bin/aws_signing_helper credential-process
+      - --certificate {{ offsite_backup_state_dir }}/leaf.crt
+      - --intermediates {{ offsite_backup_state_dir }}/chain.crt
+      - --private-key {{ offsite_backup_key }}
+      - --trust-anchor-arn {{ offsite_backup_trust_anchor_arn }}
+      - --profile-arn {{ offsite_backup_profile_arn }}
+      - --role-arn {{ offsite_backup_role_arn }}
+
+- name: Add the SQLite backup script
+  ansible.builtin.copy:
+    dest: /usr/local/sbin/lab-sqlite-backup
+    mode: "0750"
+    content: |
+      #!/bin/sh
+      # Each database through SQLite's online backup (no downtime), checked, then
+      # archived with its files. Keeps {{ offsite_backup_keep_days }} days.
+      set -eu
+      umask 077
+      out={{ offsite_backup_dir }}
+      mkdir -p "$out"
+      stamp=$(date +%Y%m%d-%H%M)
+      work=$(mktemp -d)
+      trap 'rm -rf "$work"' EXIT
+      backup() {  # name volume db files...
+        name=$1 src=$(docker volume inspect -f '{{ '{{' }}.Mountpoint{{ '}}' }}' "$2") db=$3
+        shift 3
+        tmp="$work/$name"
+        mkdir "$tmp"
+        sqlite3 "$src/$db" ".backup '$tmp/$db'"
+        [ "$(sqlite3 "$tmp/$db" 'PRAGMA integrity_check')" = ok ]
+        for f in "$@"; do
+          [ -e "$src/$f" ] && cp -a "$src/$f" "$tmp/"
+        done
+        tar czf "$out/$name-$stamp.tgz" -C "$tmp" .
+        # Only the dated archives made here: upgrade backups (name-<version>-...) stay.
+        find "$out" -name "$name-20*.tgz" -mtime +{{ offsite_backup_keep_days }} -delete
+      }
+      {% for job in offsite_backup_sqlite_jobs %}
+      backup {{ job.name }} {{ job.volume }} {{ job.db }} {{ job.files | join(' ') }}
+      {% endfor %}
+  when: offsite_backup_sqlite_jobs | length > 0
+
+- name: Add the folder backup script
+  ansible.builtin.copy:
+    dest: /usr/local/sbin/lab-dir-backup
+    mode: "0750"
+    content: |
+      #!/bin/sh
+      # Each folder archived whole, its service stopped meanwhile and always started
+      # again. Keeps {{ offsite_backup_keep_days }} days.
+      set -eu
+      umask 077
+      out={{ offsite_backup_dir }}
+      mkdir -p "$out"
+      stamp=$(date +%Y%m%d-%H%M)
+      backup() {  # name path service
+        systemctl stop "$3"
+        trap 'systemctl start "$3"' EXIT
+        tar czf "$out/$1-$stamp.tgz" -C "$2" .
+        systemctl start "$3"
+        trap - EXIT
+        find "$out" -name "$1-20*.tgz" -mtime +{{ offsite_backup_keep_days }} -delete
+      }
+      {% for job in offsite_backup_dir_jobs %}
+      backup {{ job.name }} {{ job.path }} {{ job.stop }}
+      {% endfor %}
+  when: offsite_backup_dir_jobs | length > 0
+
+- name: Add the command backup script
+  ansible.builtin.copy:
+    dest: /usr/local/sbin/lab-cmd-backup
+    mode: "0750"
+    content: |
+      #!/bin/sh
+      # Each command writes one file; only a command that succeeds leaves one. Any
+      # failure fails the run, so nothing is uploaded and the backup alert fires.
+      # Keeps {{ offsite_backup_keep_days }} days.
+      set -eu
+      umask 077
+      out={{ offsite_backup_dir }}
+      mkdir -p "$out"
+      stamp=$(date +%Y%m%d-%H%M)
+      failed=0
+      backup() {  # name ext command
+        part="$out/.$1.partial"
+        rm -f "$part"
+        if sh -c "$3" sh "$part" && [ -s "$part" ]; then
+          mv "$part" "$out/$1-$stamp.$2"
+        else
+          rm -f "$part"
+          echo "backup $1 failed" >&2
+          failed=1
+        fi
+        find "$out" -name "$1-20*.$2" -mtime +{{ offsite_backup_keep_days }} -delete
+      }
+      {% for job in offsite_backup_cmd_jobs %}
+      backup {{ job.name }} {{ job.ext }} {{ job.command | quote }}
+      {% endfor %}
+      exit $failed
+  when: offsite_backup_cmd_jobs | length > 0
+
+# Replaced by lab-sqlite-backup on Dec 22 (same archive, now one job of several).
+- name: Remove the old Vaultwarden backup script
+  ansible.builtin.file:
+    path: /usr/local/sbin/vaultwarden-backup
+    state: absent
+
+- name: Add the export helpers
+  ansible.builtin.copy:
+    src: "{{ item }}"
+    dest: /usr/local/sbin/{{ item }}
+    mode: "0750"
+  loop: "{{ offsite_backup_helpers }}"
+
+- name: Add the boto3 uploader
+  ansible.builtin.copy:
+    dest: /usr/local/sbin/lab-s3-put
+    mode: "0750"
+    content: |
+      #!/usr/bin/python3
+      # lab-s3-put FILE BUCKET KEY: one PutObject with the lab-backup profile. The
+      # checksum is what S3 asks of uploads to a bucket with Object Lock.
+      import sys
+      import boto3
+      path, bucket, key = sys.argv[1:4]
+      s3 = boto3.Session(profile_name="lab-backup").client("s3")
+      with open(path, "rb") as body:
+          s3.put_object(Bucket=bucket, Key=key, Body=body, ChecksumAlgorithm="SHA256")
+  when: offsite_backup_uploader == 'boto3'
+
+- name: Add the upload script
+  ansible.builtin.copy:
+    dest: /usr/local/sbin/offsite-backup
+    mode: "0750"
+    content: |
+      #!/bin/bash
+      # Encrypt each new local backup with age and upload it to S3, once. Writes
+      # lab_backup_* metrics for node_exporter, which Grafana alerts on.
+      set -euo pipefail
+      umask 077
+      state={{ offsite_backup_state_dir }}
+      metrics=/var/lib/prometheus/node-exporter/lab_backup.prom
+      export AWS_CONFIG_FILE={{ offsite_backup_aws_config }}
+      touch "$state/uploaded"
+      # aws_signing_helper wants the leaf and the intermediate apart.
+      awk '/BEGIN CERTIFICATE/{n++} n==1' {{ offsite_backup_cert }} > "$state/leaf.crt"
+      awk '/BEGIN CERTIFICATE/{n++} n>=2' {{ offsite_backup_cert }} > "$state/chain.crt"
+      count=0
+      shopt -s nullglob
+      for f in {{ offsite_backup_sources | join(' ') }}; do
+        name=$(basename "$f")
+        grep -qxF "$name" "$state/uploaded" && continue
+        age -r {{ offsite_backup_age_recipient }} -o "$state/upload.age" "$f"
+      {% if offsite_backup_uploader == 'boto3' %}
+        /usr/local/sbin/lab-s3-put "$state/upload.age" {{ offsite_backup_bucket }} \
+          "{{ offsite_backup_prefix }}/$name.age"
+      {% else %}
+        aws s3 cp --profile lab-backup --only-show-errors "$state/upload.age" \
+          "s3://{{ offsite_backup_bucket }}/{{ offsite_backup_prefix }}/$name.age"
+      {% endif %}
+        echo "$name" >> "$state/uploaded"
+        count=$((count + 1))
+      done
+      rm -f "$state/upload.age"
+      cat > "$metrics.tmp" <<METRICS
+      # HELP lab_backup_last_success_timestamp_seconds When the off-host backup last finished without error.
+      # TYPE lab_backup_last_success_timestamp_seconds gauge
+      lab_backup_last_success_timestamp_seconds $(date +%s)
+      # HELP lab_backup_files_uploaded Files uploaded by the last run.
+      # TYPE lab_backup_files_uploaded gauge
+      lab_backup_files_uploaded $count
+      METRICS
+      chmod 0644 "$metrics.tmp"
+      mv "$metrics.tmp" "$metrics"
+
+- name: Add the backup service and timer
+  ansible.builtin.copy:
+    dest: "/etc/systemd/system/{{ item.name }}"
+    mode: "0644"
+    content: "{{ item.content }}"
+  loop:
+    - name: offsite-backup.service
+      content: |
+        [Unit]
+        Description=Make this host's backups, then copy new ones to S3, encrypted
+        After=network-online.target docker.service
+        Wants=network-online.target
+        [Service]
+        Type=oneshot
+        {{ 'ExecStart=/usr/local/sbin/lab-sqlite-backup' if offsite_backup_sqlite_jobs else '' }}
+        {% if offsite_backup_dir_jobs %}
+        ExecStart=/usr/local/sbin/lab-dir-backup
+        {% endif %}
+        {% if offsite_backup_cmd_jobs %}
+        ExecStart=/usr/local/sbin/lab-cmd-backup
+        {% endif %}
+        ExecStart=/usr/local/sbin/offsite-backup
+    - name: offsite-backup.timer
+      content: |
+        [Unit]
+        Description=Off-host backup every night
+        [Timer]
+        OnCalendar=*-*-* {{ offsite_backup_time }}
+        RandomizedDelaySec=10min
+        Persistent=true
+        [Install]
+        WantedBy=timers.target
+  loop_control:
+    label: "{{ item.name }}"
+
+- name: Start the backup timer
+  ansible.builtin.systemd_service:
+    name: offsite-backup.timer
+    enabled: true
+    state: started
+    daemon_reload: true

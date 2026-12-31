@@ -1,0 +1,54 @@
+# Falco events (k3s-hardening, Phase 5) at Warning or above, pushed to ntfy
+# through the "ntfy homelab" contact point defined in ssh.yml. falcosidekick
+# writes them to Loki with source_app="falco" and the rule, priority and pod as
+# labels. No dollar signs below: Grafana expands them in provisioning files.
+apiVersion: 1
+
+groups:
+  - orgId: 1
+    name: Kubernetes
+    folder: Detections
+    interval: 1m
+    rules:
+      - uid: falco-warning-or-above
+        title: Falco runtime alert
+        condition: B
+        data:
+          - refId: A
+            datasourceUid: loki
+            relativeTimeRange: { from: 300, to: 0 }
+            model:
+              refId: A
+              queryType: instant
+              instant: true
+              # One series per rule and pod. k8s_pod_name!="" keeps only events
+              # from a pod: in k3d the three nodes share the laptop's kernel, so
+              # every event also arrives twice without pod details, and events
+              # from the laptop's own processes have none either.
+              expr: >-
+                sum by (rule, priority, k8s_ns_name, k8s_pod_name) (count_over_time(
+                {source_app="falco", priority=~"Warning|Error|Critical|Alert|Emergency", k8s_pod_name!=""}
+                [5m]))
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: gt, params: [0] }
+        # No events in the last 5 minutes is the normal state.
+        noDataState: OK
+        execErrState: Error
+        for: 0s
+        labels:
+          severity: high
+        annotations:
+          summary: >-
+            {{ .Labels.priority }}: {{ .Labels.rule }} in {{ .Labels.k8s_ns_name }}/{{ .Labels.k8s_pod_name }}
+            ({{ .Values.A.Value }} in 5 minutes)
+          description: >-
+            Falco on the k3d lab cluster. Details in Grafana Explore with
+            {source_app="falco", k8s_pod_name="{{ .Labels.k8s_pod_name }}"}.
+        notification_settings:
+          receiver: ntfy homelab

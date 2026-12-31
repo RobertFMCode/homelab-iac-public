@@ -1,0 +1,67 @@
+---
+- name: Install python3-venv and packaging (the pip module needs it)
+  ansible.builtin.apt:
+    name: [python3-venv, python3-packaging]
+    state: present
+
+# The old client and the fork install the same uptime_kuma_api package, so the old
+# one goes first: removing it afterwards would delete the fork's files.
+- name: Remove the unmaintained uptime-kuma-api client
+  ansible.builtin.pip:
+    name: uptime-kuma-api
+    state: absent
+    virtualenv: "{{ uptime_kuma_venv }}"
+    virtualenv_command: python3 -m venv
+
+- name: Download the uptime-kuma-api2 wheel, checked against its PyPI checksum
+  ansible.builtin.get_url:
+    url: "https://files.pythonhosted.org/packages/py3/u/uptime-kuma-api2/uptime_kuma_api2-{{ uptime_kuma_api_version }}-py3-none-any.whl"
+    dest: "/var/cache/uptime_kuma_api2-{{ uptime_kuma_api_version }}-py3-none-any.whl"
+    checksum: "sha256:{{ uptime_kuma_wheel_sha256 }}"
+    mode: "0644"
+
+- name: Install the Uptime Kuma API client in its own virtualenv
+  ansible.builtin.pip:
+    name: "/var/cache/uptime_kuma_api2-{{ uptime_kuma_api_version }}-py3-none-any.whl"
+    virtualenv: "{{ uptime_kuma_venv }}"
+    virtualenv_command: python3 -m venv
+
+- name: Manage Kuma through the virtualenv's Python
+  vars:
+    ansible_python_interpreter: "{{ uptime_kuma_venv }}/bin/python"
+  block:
+    - name: Send Kuma's alerts to ntfy, for every monitor
+      lucasheld.uptime_kuma.notification:
+        api_url: "{{ uptime_kuma_api_url }}"
+        name: ntfy homelab
+        type: ntfy
+        isDefault: true
+        applyExisting: true
+        ntfyserverurl: "{{ uptime_kuma_ntfy_url }}"
+        ntfytopic: "{{ uptime_kuma_ntfy_topic }}"
+        ntfyPriority: 4
+        ntfyAuthenticationMethod: accessToken
+        ntfyaccesstoken: "{{ uptime_kuma_ntfy_token }}"
+        state: present
+      no_log: true
+
+    - name: Add or update the monitors
+      lucasheld.uptime_kuma.monitor:
+        api_url: "{{ uptime_kuma_api_url }}"
+        name: "{{ item.name }}"
+        type: "{{ item.type }}"
+        url: "{{ item.url | default(omit) }}"
+        hostname: "{{ item.hostname | default(omit) }}"
+        port: "{{ item.port | default(omit) }}"
+        dns_resolve_server: "{{ item.dns_resolve_server | default(omit) }}"
+        dns_resolve_type: "{{ item.dns_resolve_type | default(omit) }}"
+        ignoreTls: "{{ item.ignoreTls | default(omit) }}"
+        accepted_statuscodes: "{{ item.accepted_statuscodes | default(omit) }}"
+        interval: "{{ uptime_kuma_interval }}"
+        retryInterval: "{{ uptime_kuma_interval }}"
+        maxretries: "{{ uptime_kuma_retries }}"
+        notification_names: [ntfy homelab]
+        state: present
+      loop: "{{ uptime_kuma_monitors }}"
+      loop_control:
+        label: "{{ item.name }}"

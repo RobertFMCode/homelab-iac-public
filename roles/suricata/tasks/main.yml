@@ -1,0 +1,96 @@
+---
+- name: Install Suricata
+  ansible.builtin.apt:
+    name: [suricata, jq]
+    state: present
+    update_cache: true
+
+- name: Set HOME_NET
+  ansible.builtin.replace:
+    path: /etc/suricata/suricata.yaml
+    regexp: '^(\s*)HOME_NET:.*$'
+    replace: '\1HOME_NET: "[{{ suricata_home_net }}]"'
+  notify: Restart suricata
+
+- name: Capture on the sniffing port (the unit reads af-packet from suricata.yaml)
+  ansible.builtin.replace:
+    path: /etc/suricata/suricata.yaml
+    regexp: '^(af-packet:\n\s+- interface: ).*$'
+    replace: '\g<1>{{ sniff_interface | default("eth0") }}'
+  notify: Restart suricata
+
+# The mirror copies port 1 (the gateway trunk), where the Default network's frames
+# are untagged going out of the gateway and tagged VLAN 1 coming in. Tracking flows
+# by VLAN would split every Default-network connection into two one-sided
+# halves (and raise STREAM "invalid ack" alerts), so match flows by address only.
+- name: Track flows regardless of VLAN tag
+  ansible.builtin.replace:
+    path: /etc/suricata/suricata.yaml
+    regexp: '^(vlan:\n\s+use-for-tracking: ).*$'
+    replace: '\g<1>{{ suricata_vlan_tracking | ternary("true", "false") }}'
+  notify: Restart suricata
+
+- name: Read suppressions from threshold.config
+  ansible.builtin.replace:
+    path: /etc/suricata/suricata.yaml
+    regexp: '^#? *threshold-file:.*$'
+    replace: 'threshold-file: /etc/suricata/threshold.config'
+  notify: Restart suricata
+
+- name: Write the suppressions
+  ansible.builtin.template:
+    src: threshold.config.j2
+    dest: /etc/suricata/threshold.config
+    mode: "0644"
+  notify: Restart suricata
+
+- name: Disable rule groups you don't need
+  ansible.builtin.lineinfile:
+    path: /etc/suricata/disable.conf
+    line: "group:{{ item }}"
+    create: true
+    mode: "0644"
+  loop: "{{ suricata_disabled_groups }}"
+  register: suricata_disable
+
+- name: Download ET Open rules
+  ansible.builtin.command: suricata-update
+  args:
+    creates: /var/lib/suricata/rules/suricata.rules
+  notify: Restart suricata
+
+- name: Re-download rules when the disabled groups change  # noqa: no-handler
+  ansible.builtin.command: suricata-update
+  when: suricata_disable.changed
+  changed_when: true
+  notify: Restart suricata
+
+- name: Keep three days of logs
+  ansible.builtin.copy:
+    dest: /etc/logrotate.d/suricata
+    mode: "0644"
+    content: |
+      /var/log/suricata/*.log /var/log/suricata/*.json {
+          daily
+          rotate 3
+          compress
+          missingok
+          notifempty
+          sharedscripts
+          postrotate
+              /bin/kill -HUP $(cat /var/run/suricata.pid 2>/dev/null) 2>/dev/null || true
+          endscript
+      }
+
+- name: Update rules every night
+  ansible.builtin.cron:
+    name: suricata-update
+    hour: "3"
+    minute: "30"
+    job: /usr/bin/suricata-update && /usr/bin/suricatasc -c reload-rules
+
+- name: Start Suricata
+  ansible.builtin.systemd_service:
+    name: suricata
+    enabled: true
+    state: started

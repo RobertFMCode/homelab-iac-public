@@ -1,0 +1,5 @@
+# AWS config for Caddy (fix 13): the Route 53 plugin's SDK reads it through
+# AWS_CONFIG_FILE and AWS_PROFILE (docker-compose.yml). No key is stored.
+[profile lab-dns]
+region = us-east-1
+credential_process = sh /etc/caddy/aws/creds.sh

@@ -1,0 +1,8 @@
+zeek_interface: "{{ sniff_interface | default('eth0') }}"
+zeek_repo: https://download.opensuse.org/repositories/security:/zeek/Debian_13/
+# The LTS release, without the compilers and test tools the zeek-lts metapackage pulls in
+zeek_packages: [zeek-lts-core, zeekctl-lts]
+zeek_networks:
+  - { net: "{{ lab_subnet }}", name: Home VLANs }
+  - { net: "{{ lab_net }}", name: Lab behind OPNsense }
+zeek_log_days: 3                # matches Suricata's logrotate

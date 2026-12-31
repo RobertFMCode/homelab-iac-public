@@ -1,0 +1,10 @@
+---
+# Packages a host doesn't need (base_remove_packages, set per group), purged with
+# whatever they alone pulled in. The patch playbook also runs this.
+- name: Remove packages this host doesn't need
+  ansible.builtin.apt:
+    name: "{{ base_remove_packages }}"
+    state: absent
+    purge: true
+    autoremove: true
+  when: base_remove_packages | length > 0

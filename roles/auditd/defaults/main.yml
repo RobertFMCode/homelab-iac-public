@@ -1,0 +1,21 @@
+# Linux audit rules for the behaviour the purple-team rounds found Wazuh couldn't see.
+# Every rule carries a key; Wazuh's lab rules (wazuh_server files/audit_rules.xml) alert
+# on the keys. Records only count for people who signed in (auid >= 1000), so services,
+# cron jobs and package updates stay quiet.
+#
+# Log every command a signed-in user runs, not only root's. Loud: on for the purple
+# target, where it shows discovery and tool downloads; off elsewhere until it's tuned.
+auditd_log_user_commands: false
+# Home folders whose .ssh is watched (authorized_keys changes). Directory watches must
+# exist when the rules load, so the role keeps only the ones that do.
+auditd_ssh_dirs: ["/root/.ssh", "/home/{{ ansible_user | default('sysadmin') }}/.ssh"]
+auditd_watched_dirs: ["/etc/sudoers.d", "/etc/cron.d", "/var/spool/cron", "/etc/systemd/system"]
+auditd_backlog: 8192
+# Lowest login uid whose activity is recorded. 1000 skips root sign-ins; on hosts where
+# people sign in as root (Proxmox), set 0 there, and Ansible's own runs show up too.
+auditd_min_auid: 1000
+# The Wazuh service that reads audit.log: the agent, or the manager on the Wazuh server.
+auditd_wazuh_service: "{{ 'wazuh-manager' if inventory_hostname in groups.get('wazuh_managers', ['wazuh']) else 'wazuh-agent' }}"
+# Files whose every open by a signed-in user is logged, each with its own key for the
+# Wazuh rules: [{ path: ..., key: lab_... }]. Set in host_vars (the admin laptop).
+auditd_secret_files: []

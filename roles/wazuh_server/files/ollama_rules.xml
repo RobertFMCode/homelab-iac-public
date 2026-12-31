@@ -1,0 +1,14 @@
+<!-- Ollama on the AI PC (roles/ollama pins its binary and model manifests).
+     The agent watches both in real time (wazuh_fim_realtime); a change outside a
+     deliberate update (roles/ollama/README.md) is a possible poisoned model.
+     Ids 100560-100569. -->
+<group name="ollama,syscheck,">
+  <rule id="100560" level="10">
+    <if_sid>550,553,554</if_sid>
+    <field name="file">^/usr/local/bin/ollama$|^/usr/share/ollama/.ollama/models/manifests/</field>
+    <description>Ollama binary or model manifest changed: $(file)</description>
+    <mitre>
+      <id>T1195</id>
+    </mitre>
+  </rule>
+</group>

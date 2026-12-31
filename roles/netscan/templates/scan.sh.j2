@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# {{ ansible_managed }}
+# Nightly network baseline: scan, compare with the last scan, alert on any change.
+set -Eeuo pipefail
+DIR={{ netscan_dir }}
+NTFY={{ netscan_ntfy_url }}
+NEW="$DIR/scan-$(date +%F-%H%M).xml"   # the time too, so a run by hand compares with the last scan
+
+notify() {   # -f: a message ntfy refuses counts as a failure
+  curl -fsS -m 20 -H "Authorization: Bearer {{ netscan_ntfy_token }}" -H "Title: $1" -d "$2" "$NTFY" > /dev/null
+}
+# Nobody reads cron's output here, so say so when the scan itself breaks
+trap 'rc=$?; trap - ERR; notify "Network scan failed" "scan.sh on $(hostname) stopped at line $LINENO (exit $rc)" || true; exit $rc' ERR
+
+rm -f "$DIR"/*.part
+nmap -sT -T4 -p {{ netscan_ports }} -oX "$NEW.part" {{ netscan_targets | join(' ') }} > /dev/null
+mv "$NEW.part" "$NEW"   # only a finished scan becomes the next baseline
+
+PREV=$(ls -1t "$DIR"/scan-*.xml | sed -n 2p)
+if [ -n "$PREV" ]; then
+  # ndiff: 0 = same, 1 = hosts or ports changed, 2 = error
+  rc=0; DIFF=$(ndiff "$PREV" "$NEW") || rc=$?
+  if [ "$rc" -eq 1 ]; then
+    # ntfy refuses bodies over 4 KB (attachments are off), so trim; checks character 3801 exists
+    if [ -n "${DIFF:3800:1}" ]; then
+      DIFF="${DIFF:0:3800}
+[cut short; full report: ndiff $PREV $NEW]"
+    fi
+    notify "Network baseline changed" "$DIFF"
+  elif [ "$rc" -ne 0 ]; then
+    false   # ndiff error: let the trap report it
+  fi
+fi
+find "$DIR" -name 'scan-*.xml' -mtime +{{ netscan_keep_days }} -delete

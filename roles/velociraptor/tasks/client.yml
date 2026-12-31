@@ -1,0 +1,38 @@
+---
+- name: Fetch the agents' config from the server
+  ansible.builtin.command:
+    argv: ["{{ velociraptor_bin }}", --config, "{{ velociraptor_dir }}/server.config.yaml", config, client]
+  delegate_to: "{{ groups['dfir_servers'][0] }}"
+  run_once: true
+  register: velociraptor_client_config
+  changed_when: false
+  check_mode: false
+  no_log: true
+
+- name: Its folder
+  ansible.builtin.file:
+    path: "{{ velociraptor_dir }}"
+    state: directory
+    mode: "0700"
+
+- name: Write the agent config (the server's address, its CA, the enrolment nonce)
+  ansible.builtin.copy:
+    content: "{{ velociraptor_client_config.stdout }}\n"
+    dest: "{{ velociraptor_dir }}/client.config.yaml"
+    mode: "0600"
+  no_log: true
+  notify: Restart velociraptor
+
+- name: The agent's service
+  ansible.builtin.template:
+    src: velociraptor-client.service.j2
+    dest: /etc/systemd/system/velociraptor.service
+    mode: "0644"
+  notify: Restart velociraptor
+
+- name: Start the agent; it keeps retrying while the server VM is off
+  ansible.builtin.systemd_service:
+    name: velociraptor
+    enabled: true
+    state: started
+    daemon_reload: true

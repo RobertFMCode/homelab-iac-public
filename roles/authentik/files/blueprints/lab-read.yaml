@@ -1,0 +1,71 @@
+# yaml-language-server: $schema=https://goauthentik.io/blueprints/schema.json
+# lab-read's own OAuth client (project 11, step 2): Open WebUI signs each user in
+# to lab-read with OAuth 2.1 (its oauth_2.1_static mode: Authentik has no dynamic
+# client registration), and lab-read accepts only access tokens issued for this
+# client (aud = lab-read), never the user's Open WebUI sign-in token.
+#
+# Applied by the worker from /blueprints/custom. The client secret is left for
+# Authentik to generate on first apply; it is copied by hand into Open WebUI's
+# lab-read connection (Admin Panel > Settings > Tools), where the shared bearer
+# token is kept today. Members of lab-read-users are added by hand.
+version: 1
+metadata:
+  name: lab-read MCP client
+  labels:
+    blueprints.goauthentik.io/instantiate: "true"
+entries:
+  - model: authentik_core.group
+    id: lab-read-users
+    identifiers:
+      name: lab-read-users
+
+  - model: authentik_providers_oauth2.oauth2provider
+    id: lab-read-provider
+    identifiers:
+      name: lab-read
+    attrs:
+      # Explicit consent: the first sign-in shows what lab-read gets.
+      authorization_flow: !Find [authentik_flows.flow, [slug, default-provider-authorization-explicit-consent]]
+      invalidation_flow: !Find [authentik_flows.flow, [slug, default-provider-invalidation-flow]]
+      client_type: confidential
+      # Only the code flow and its refresh. A blueprint gets no defaults here: without
+      # this list Authentik refuses every sign-in with invalid_request.
+      grant_types: [authorization_code, refresh_token]
+      client_id: lab-read
+      # Open WebUI's callback for an MCP server is /oauth/clients/mcp:<server id>/callback.
+      redirect_uris:
+        - matching_mode: strict
+          url: https://assistant.lab.example.com/oauth/clients/mcp:lab-read/callback
+      # Short access tokens; refresh lasts a working session, not the default 30 days.
+      access_code_validity: minutes=1
+      access_token_validity: minutes=5
+      refresh_token_validity: hours=12
+      signing_key: !Find [authentik_crypto.certificatekeypair, [name, authentik Self-signed Certificate]]
+      sub_mode: hashed_user_id
+      issuer_mode: per_provider
+      include_claims_in_id_token: true
+      # profile carries the groups claim lab-read checks; offline_access gives the refresh token.
+      property_mappings:
+        - !Find [authentik_providers_oauth2.scopemapping, [managed, goauthentik.io/providers/oauth2/scope-openid]]
+        - !Find [authentik_providers_oauth2.scopemapping, [managed, goauthentik.io/providers/oauth2/scope-profile]]
+        - !Find [authentik_providers_oauth2.scopemapping, [managed, goauthentik.io/providers/oauth2/scope-offline_access]]
+
+  - model: authentik_core.application
+    id: lab-read-app
+    identifiers:
+      slug: lab-read
+    attrs:
+      name: lab-read
+      provider: !KeyOf lab-read-provider
+      policy_engine_mode: any
+      # Not a page to open: hide it from the user's app library.
+      meta_launch_url: blank://blank
+
+  # Only lab-read-users may sign in to it.
+  - model: authentik_policies.policybinding
+    identifiers:
+      target: !KeyOf lab-read-app
+      group: !KeyOf lab-read-users
+    attrs:
+      order: 0
+      enabled: true

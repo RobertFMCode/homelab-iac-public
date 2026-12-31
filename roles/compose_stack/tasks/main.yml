@@ -1,0 +1,108 @@
+---
+- name: Check this host has a compose file in the repo
+  ansible.builtin.assert:
+    that: lookup('ansible.builtin.fileglob', role_path ~ '/files/' ~ inventory_hostname ~ '/*compose*.y*ml', wantlist=True) | length > 0
+    fail_msg: >-
+      No compose file in roles/compose_stack/files/{{ inventory_hostname }}/.
+      Add the stack from the build guide (docker-compose.yml and its files) and re-run.
+
+- name: Copy the stack files
+  ansible.builtin.copy:
+    src: "{{ inventory_hostname }}/"
+    dest: "{{ stack_dir }}/"
+    mode: "0644"
+  register: compose_stack_files
+
+- name: Look up the users the stack runs containers as
+  ansible.builtin.getent:
+    database: passwd
+    key: "{{ item }}"
+  loop: "{{ compose_users }}"
+  when: compose_users | length > 0
+
+- name: Write the secrets file
+  ansible.builtin.copy:
+    dest: "{{ stack_dir }}/.env"
+    mode: "0600"
+    content: |
+      {% for k, v in compose_env.items() %}
+      {{ k }}={{ v }}
+      {% endfor %}
+  no_log: true
+  when: compose_env | length > 0
+
+- name: Verify signed images before they run
+  when: compose_verify_images | length > 0
+  block:
+    - name: Install Cosign (checked against the release's checksums)
+      ansible.builtin.get_url:
+        url: https://github.com/sigstore/cosign/releases/download/{{ compose_cosign_version }}/cosign-linux-amd64
+        checksum: sha256:https://github.com/sigstore/cosign/releases/download/{{ compose_cosign_version }}/cosign_checksums.txt
+        dest: /usr/local/bin/cosign
+        mode: "0755"
+
+    # Read only, so it runs in a dry run too; a failure stops the play here.
+    - name: Check each image's signature and SBOM attestation
+      ansible.builtin.command:
+        argv:
+          - sh
+          - -c
+          - >-
+            cosign verify --certificate-identity "$2" --certificate-oidc-issuer "$3" "$1" >/dev/null &&
+            cosign verify-attestation --type spdxjson --certificate-identity "$2"
+            --certificate-oidc-issuer "$3" "$1" >/dev/null
+          - verify
+          - "{{ item.ref }}"
+          - "{{ item.identity }}"
+          - "{{ compose_verify_issuer }}"
+      loop: "{{ compose_verify_images }}"
+      loop_control:
+        label: "{{ item.ref }}"
+      changed_when: false
+      check_mode: false
+
+- name: Build and start the stack
+  community.docker.docker_compose_v2:
+    project_src: "{{ stack_dir }}"
+    # A changed Dockerfile needs a rebuild: "policy" alone builds only a missing
+    # image. Unchanged layers come from the cache.
+    build: "{{ 'always' if compose_stack_files is changed else 'policy' }}"
+    state: present
+
+- name: Restart the services that read their files only at start
+  community.docker.docker_compose_v2:
+    project_src: "{{ stack_dir }}"
+    services: "{{ compose_restart_on_change }}"
+    state: restarted
+  when:
+    - compose_stack_files is changed
+    - compose_restart_on_change | length > 0
+
+- name: Limit who can reach published ports
+  when: compose_port_allowlist | length > 0
+  tags: [port_allowlist]   # --tags port_allowlist changes the firewall without touching the stack
+  block:
+    - name: Write the allowlist script
+      ansible.builtin.template:
+        src: docker-port-allowlist.sh.j2
+        dest: /usr/local/sbin/docker-port-allowlist
+        mode: "0755"
+      notify: Apply the port allowlist
+
+    - name: Install its service
+      ansible.builtin.template:
+        src: docker-port-allowlist.service.j2
+        dest: /etc/systemd/system/docker-port-allowlist.service
+        mode: "0644"
+      register: compose_allowlist_unit
+      notify: Apply the port allowlist
+
+    # A dry run doesn't write the unit, so on a host that doesn't have it yet
+    # there is no service to start: skip it then instead of failing.
+    - name: Turn the service on
+      ansible.builtin.systemd_service:
+        name: docker-port-allowlist
+        enabled: true
+        state: started
+        daemon_reload: true
+      when: not (ansible_check_mode and compose_allowlist_unit is changed)

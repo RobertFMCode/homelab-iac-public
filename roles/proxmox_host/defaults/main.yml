@@ -1,0 +1,12 @@
+pve_storage: local-lvm        # local-zfs if you chose ZFS in the installer
+pve_template_id: 9000
+pve_cloud_image: https://cloud-images.ubuntu.com/noble/current/noble-server-cloudimg-amd64.img
+pve_ct_arch: amd64            # container template architecture; pve is x86_64
+
+# Sign-in through Authentik (OpenID Connect). Off unless host_vars turns it on.
+pve_oidc_enabled: false
+pve_oidc_realm: authentik
+pve_oidc_issuer: "https://auth.{{ lab_domain }}/application/o/proxmox/"
+pve_oidc_client_id: proxmox-lab
+pve_oidc_client_secret: "{{ vault_pve_oidc_client_secret | default('') }}"
+pve_oidc_admins: []           # Authentik usernames given the Administrator role on /

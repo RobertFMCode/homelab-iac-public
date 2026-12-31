@@ -1,0 +1,11 @@
+---
+# Authentik on services. Caddy reaches it at 198.18.30.23:9080 (auth.lab.example.com);
+# the port allowlist in host_vars/services.yml admits only Docker's bridge range to 9080
+# and nothing to 9443.
+authentik_dir: /opt/authentik
+authentik_port_http: 9080
+authentik_port_https: 9443
+authentik_error_reporting: false
+# Nightly pg_dump of Authentik's database (users, MFA devices, apps, providers, policies).
+authentik_backup_dir: /opt/authentik/backups
+authentik_backup_keep_days: 14

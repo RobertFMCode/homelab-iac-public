@@ -1,0 +1,47 @@
+---
+# Off-host, encrypted copies of a host's backups in S3 (the lab account,
+# terraform/stacks/lab/backups.tf). Credentials come from IAM Roles Anywhere with
+# the host's lab CA certificate (the one the alloy role keeps renewed), so no key
+# is stored here.
+# Each host has its own role, which may only upload under <host>/: it can't read,
+# list or delete what's in the bucket.
+offsite_backup_bucket: ""            # output backup_bucket, set in host_vars
+offsite_backup_profile_arn: ""       # output backup_profile_arn
+offsite_backup_role_arn: ""          # this host's entry in output backup_role_arns
+offsite_backup_trust_anchor_arn: ""  # output trust_anchor_arn
+# age public key; the private key never touches the lab (kept offline).
+offsite_backup_age_recipient: ""
+offsite_backup_prefix: "{{ inventory_hostname }}"   # the only prefix the host's role may write
+offsite_backup_state_dir: /var/lib/offsite-backup
+# Where the lab-backup profile is written. A host whose /root/.aws/config is
+# already someone else's (wazuh: the CloudTrail reader) gets its own file.
+offsite_backup_aws_config: /root/.aws/config
+offsite_backup_cert: /etc/alloy/client.crt
+offsite_backup_key: /etc/alloy/client.key
+offsite_backup_time: "04:15"
+# SQLite databases in Docker volumes, copied with SQLite's online backup (no
+# downtime) and archived with the files listed beside them, into offsite_backup_dir:
+#   - { name: kuma, volume: monitoring_kuma, db: kuma.db, files: [upload] }
+offsite_backup_sqlite_jobs: []
+offsite_backup_dir: ""
+# Folders archived whole, with a service stopped for the few seconds it takes so
+# its database is consistent, into offsite_backup_dir:
+#   - { name: ca, path: /etc/step-ca, stop: step-ca }
+offsite_backup_dir_jobs: []
+# Commands that each write one file (its path is $1) into offsite_backup_dir, named
+# <name>-<stamp>.<ext>. A failing command keeps nothing and stops the night's upload,
+# so the backup alert fires: { name, ext, command }.
+offsite_backup_cmd_jobs: []
+# What gets uploaded: globs of finished backups (the archives above, and any made
+# by other roles). Match the dated names (name-20*.tgz), so a hand-made upgrade
+# backup (name-<version>-<date>.tgz) isn't uploaded.
+offsite_backup_sources: []
+# How files reach S3: the AWS CLI (Debian), or boto3 (Ubuntu 24.04 dropped the
+# awscli package), through /usr/local/sbin/lab-s3-put.
+offsite_backup_uploader: awscli
+# Export helpers from this role's files/ to install in /usr/local/sbin, for the
+# command jobs above (lab-wazuh-alerts-export, lab-loki-export).
+offsite_backup_helpers: []
+offsite_backup_keep_days: 14         # local copies; S3 keeps 90 days (30 locked)
+aws_signing_helper_version: 1.8.7
+aws_signing_helper_sha256: f11193c03ec71aec6f0f7523b734ba8d439f7c85dc09fa77011ea5e67ae33061   # AWS's published hash

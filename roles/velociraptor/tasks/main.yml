@@ -1,0 +1,35 @@
+---
+- name: Download Velociraptor, checked against the pinned sum, version {{ velociraptor_version }}
+  ansible.builtin.get_url:
+    url: "https://github.com/Velocidex/velociraptor/releases/download/{{ velociraptor_version }}/velociraptor-{{ velociraptor_version }}-linux-amd64.gz"
+    dest: /var/cache/velociraptor-{{ velociraptor_version }}.gz
+    checksum: "sha256:{{ velociraptor_gz_sha256 }}"
+    mode: "0644"
+
+- name: Look at the installed binary
+  ansible.builtin.stat:
+    path: "{{ velociraptor_bin }}"
+    checksum_algorithm: sha256
+  register: velociraptor_installed
+
+- name: Unpack and install it, checking the binary's own sum (the one upstream signs)
+  ansible.builtin.shell: |
+    set -euo pipefail
+    tmp=$(mktemp)
+    gunzip -c /var/cache/velociraptor-{{ velociraptor_version }}.gz > "$tmp"
+    echo "{{ velociraptor_bin_sha256 }}  $tmp" | sha256sum -c --quiet
+    install -m 0755 -o root -g root "$tmp" {{ velociraptor_bin }}
+    rm -f "$tmp"
+  args:
+    executable: /bin/bash
+  when: velociraptor_installed.stat.checksum | default('') != velociraptor_bin_sha256
+  changed_when: true
+  notify: Restart velociraptor
+
+- name: Set up the server
+  ansible.builtin.include_tasks: server.yml
+  when: velociraptor_mode == 'server'
+
+- name: Set up the agent
+  ansible.builtin.include_tasks: client.yml
+  when: velociraptor_mode == 'client'

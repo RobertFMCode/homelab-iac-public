@@ -1,0 +1,65 @@
+# AI PC: RTX 3090, Ollama and Open WebUI (AI SOC assistant build plan, Phase 1).
+# Bare metal on its own VLAN (198.18.80.x), and not always on: it is left out of the
+# "host stopped logging" alert, Phase E's agent count and the nightly netscan, and
+# patches in its own phase (playbooks/patch.yml, phase_f).
+ansible_user: aiadmin
+# Ubuntu 26.04's default sudo is sudo-rs, whose password prompt Ansible doesn't
+# recognise; the classic sudo is still installed as sudo.ws.
+ansible_become_exe: sudo.ws
+ansible_become_password: "{{ vault_ubuntu_server_become_password }}"
+
+# Nothing open to everyone: SSH from the admin PCs, Open WebUI only from Caddy
+# (services). node_exporter's own rule admits only monitoring.
+base_allowed_tcp: []
+base_allowed_tcp_from:
+  - { port: 22, from: "{{ admin_pcs }}" }
+  - { port: 8080, from: ["{{ addr.services }}"] }
+
+# Open WebUI (roles/compose_stack/files/ubuntu-server). Its secret key stays in
+# webui.env, made on the PC in Phase 0; .env carries the Authentik client.
+stack_dir: /opt/assistant
+compose_env:
+  OAUTH_CLIENT_ID: "{{ open_webui_oidc_client_id }}"
+  OAUTH_CLIENT_SECRET: "{{ vault_open_webui_oidc_client_secret }}"
+  # Single quotes: Compose reads the JSON literally.
+  TOOL_SERVER_CONNECTIONS: "'{{ open_webui_tool_servers | to_json }}'"
+  # lab-read's OPA runs as lab-read's own user (roles/lab_read), so only it can use the socket.
+  LABREAD_UID: "{{ ansible_facts.getent_passwd.labread[1] }}"
+  LABREAD_GID: "{{ ansible_facts.getent_passwd.labread[2] }}"
+compose_users: [labread]
+compose_restart_on_change: [open-webui]
+# Authentik application "Open WebUI" (OAuth2/OpenID provider, authentik Admins only)
+open_webui_oidc_client_id: example-open-webui-client-id
+
+# MCP tool servers for Open WebUI (TOOL_SERVER_CONNECTIONS). lab-read (roles/lab_read):
+# read-only Wazuh and Suricata tools on localhost. Since project 11 each user signs
+# in to it with OAuth 2.1 (Open WebUI's oauth_2.1_static mode, the Authentik client
+# lab-read): the client secret is entered in Admin > Settings > Integrations, never
+# here. Open WebUI 0.14.3 keeps it in plain text in that saved connection (its tokens
+# are encrypted; checked Dec 26, lab-read THREAT_MODEL.md open risks), so rotate it
+# in Authentik if the database ever leaves the PC. No access_grants, so only admins
+# can use it. This is only a default: once the tool servers are saved in
+# Admin > Settings, the saved list wins (PersistentConfig).
+# The Phase 0 install had already saved an empty list, so on Dec 25 this list was
+# written into the database's tool_server.connections row (backup:
+# webui.db.pre-lab-read in the volume). A change here needs the same.
+open_webui_tool_servers:
+  - type: mcp
+    url: "http://127.0.0.1:{{ lab_read_port | default(8765) }}/mcp"
+    path: ""   # v0.14.3 requires it; without it the Integrations page can't load the list
+    auth_type: oauth_2.1_static
+    config: { enable: true }
+    info:
+      id: lab-read
+      name: lab-read
+      description: Read-only lab tools (Wazuh alerts and vulnerabilities, Suricata)
+
+# lab-read's audit log (project 11, step 5): one JSON line per tool call and refused
+# token; rules 100550-100559 (roles/wazuh_server/files/lab_read_rules.xml).
+wazuh_json_logs:
+  - /var/log/lab-read/audit.json
+# Ollama's binary and model manifests (roles/ollama pins them): any change alerts at
+# once (rule 100560), not only at the next deploy. Manifests are small JSON, so keep diffs.
+wazuh_fim_realtime:
+  - { path: /usr/local/bin/ollama }
+  - { path: /usr/share/ollama/.ollama/models/manifests, report_changes: true }

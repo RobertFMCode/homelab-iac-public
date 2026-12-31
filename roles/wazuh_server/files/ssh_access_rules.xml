@@ -1,0 +1,16 @@
+<!-- roles/ssh_access: lab hosts accept SSH certificates from the lab CA, and each
+     login user's authorized_keys holds only the offline break-glass key. A sign-in
+     with a plain key is therefore the break-glass key in use, or a key that
+     shouldn't exist. Service users with their own restricted keys are left out.
+     Installed once the rollout is done (wazuh_ssh_access_rules). Ids 100570-100579. -->
+<group name="ssh_access,sshd,authentication_success,">
+  <rule id="100570" level="12">
+    <if_sid>5715</if_sid>
+    <regex type="pcre2">ssh2: (?:ED25519|RSA|ECDSA)(?:-SK)? SHA256:</regex>
+    <user negate="yes" type="pcre2">^(?:labread-tunnel)$</user>
+    <description>SSH sign-in with a plain key, not a certificate: the break-glass key or an unexpected key ($(dstuser) from $(srcip))</description>
+    <mitre>
+      <id>T1078</id>
+    </mitre>
+  </rule>
+</group>

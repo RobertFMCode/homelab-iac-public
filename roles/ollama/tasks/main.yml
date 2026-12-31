@@ -1,0 +1,128 @@
+---
+# Installed by hand in Phase 0 (the upstream install script). The unit and its
+# settings now live here, so a rebuild gets the same ones.
+- name: Ollama service
+  ansible.builtin.copy:
+    src: ollama.service
+    dest: /etc/systemd/system/ollama.service
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart ollama
+
+- name: Ollama settings folder
+  ansible.builtin.file:
+    path: /etc/systemd/system/ollama.service.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+# Listens on 127.0.0.1 only (OLLAMA_HOST unset); one model loaded at a time on the 3090.
+- name: Ollama settings
+  ansible.builtin.copy:
+    src: override.conf
+    dest: /etc/systemd/system/ollama.service.d/override.conf
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart ollama
+
+- name: Read the Ollama version
+  ansible.builtin.command: "{{ ollama_binary }} --version"
+  register: ollama_version_out
+  changed_when: false
+  check_mode: false
+
+- name: Read the Ollama binary
+  ansible.builtin.stat:
+    path: "{{ ollama_binary }}"
+    checksum_algorithm: sha256
+  register: ollama_bin
+
+- name: The binary matches its pin
+  ansible.builtin.assert:
+    that:
+      - ollama_version_out.stdout is search('version is ' ~ ollama_version | regex_escape ~ '$', multiline=True)
+      - ollama_bin.stat.exists
+      - ollama_bin.stat.checksum == ollama_binary_sha256
+    fail_msg: >-
+      {{ ollama_binary }} is not Ollama {{ ollama_version }} with the pinned sha256
+      (it reports "{{ ollama_version_out.stdout | trim }}", sha256
+      {{ ollama_bin.stat.checksum | default('missing') }}). Updated on purpose? Follow roles/ollama/README.md.
+    quiet: true
+
+- name: Read the model manifests
+  ansible.builtin.stat:
+    path: "{{ ollama_models_dir }}/manifests/{{ item.manifest }}"
+    checksum_algorithm: sha256
+  loop: "{{ ollama_models }}"
+  loop_control:
+    label: "{{ item.name }}"
+  register: ollama_manifests
+
+- name: Each manifest matches its pin
+  ansible.builtin.assert:
+    that:
+      - item.stat.exists
+      - item.stat.checksum == item.item.manifest_sha256
+    fail_msg: >-
+      {{ item.item.name }}: the manifest is {{ item.stat.checksum | default('missing') }}, pinned
+      {{ item.item.manifest_sha256 }}. Pulled again? Follow roles/ollama/README.md.
+    quiet: true
+  loop: "{{ ollama_manifests.results }}"
+  loop_control:
+    label: "{{ item.item.name }}"
+
+- name: Load the manifests
+  ansible.builtin.slurp:
+    src: "{{ ollama_models_dir }}/manifests/{{ item.manifest }}"
+  loop: "{{ ollama_models }}"
+  loop_control:
+    label: "{{ item.name }}"
+  register: ollama_manifest_files
+
+- name: List the blobs the manifests name
+  ansible.builtin.set_fact:
+    ollama_blobs: >-
+      {%- set out = [] -%}
+      {%- for f in ollama_manifest_files.results -%}
+      {%- set m = f.content | b64decode | from_json -%}
+      {%- set _ = out.append(m.config.digest) -%}
+      {%- set _ = out.extend(m.layers | map(attribute='digest')) -%}
+      {%- endfor -%}
+      {{ out | unique }}
+
+- name: Read the blobs
+  ansible.builtin.stat:
+    path: "{{ ollama_models_dir }}/blobs/{{ item | replace(':', '-') }}"
+    get_checksum: false
+  loop: "{{ ollama_blobs }}"
+  register: ollama_blob_files
+
+- name: Every blob is there
+  ansible.builtin.assert:
+    that: ollama_blob_files.results | rejectattr('stat.exists') | list | length == 0
+    fail_msg: "Missing blobs: {{ ollama_blob_files.results | rejectattr('stat.exists') | map(attribute='item') | join(', ') }}"
+    quiet: true
+
+# Re-hashing every blob reads 36 GB and takes minutes, so it runs only when asked:
+#   ansible-playbook playbooks/site.yml -l ubuntu-server --tags ollama -e ollama_verify_blobs=true
+# (a variable, not a never tag: the play's ollama tag would override never).
+- name: Hash every blob
+  ansible.builtin.stat:
+    path: "{{ ollama_models_dir }}/blobs/{{ item | replace(':', '-') }}"
+    checksum_algorithm: sha256
+  loop: "{{ ollama_blobs }}"
+  register: ollama_blob_hashes
+  when: ollama_verify_blobs | bool
+
+- name: Every blob matches its digest
+  ansible.builtin.assert:
+    that: item.stat.checksum == item.item | replace('sha256:', '')
+    fail_msg: "{{ item.item }} does not match its digest"
+    quiet: true
+  loop: "{{ ollama_blob_hashes.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+  when: ollama_verify_blobs | bool
